@@ -1,6 +1,6 @@
 # 大專校院宿舍工讀生系統
 
-> Dormitory Student Worker Management System — 整合排班、出勤、請假換班、證件、薪資試算、報表與安全稽核的校務管理平台。
+> Dormitory Student Worker Management System — 整合排班、Windows 打卡、請假換班、值班日誌、證件審核與薪資試算的校務管理平台。
 
 ![Python](https://img.shields.io/badge/Python-3.x-3776AB?logo=python&logoColor=white)
 ![Flask](https://img.shields.io/badge/Flask-3.1-000000?logo=flask&logoColor=white)
@@ -21,6 +21,7 @@
 - [系統架構](#系統架構)
 - [快速開始](#快速開始)
 - [正式部署](#正式部署)
+- [昨日日誌寄送](#昨日日誌寄送)
 - [安全與隱私](#安全與隱私)
 - [備份與復原](#備份與復原)
 - [測試](#測試)
@@ -36,12 +37,13 @@
 | 排班管理 | FullCalendar 月曆／清單、動態地點泳道、地點與班別 CRUD、單筆與每週重複排班、CSV 批量匯入、批量刪除、草稿與正式發布、月份排班鎖定 |
 | 排班檢核 | 人員時段重疊、同地點多人二次確認、每日工時、連續工作天數、可設定週界線與每週時數限制、例外國籍與不限時數期間、可排／不可排時段提醒 |
 | 請假與換班 | 申請人原因必填、同儕回覆、管理員最終審核、衝突預檢、交易式核准、狀態歷程與月曆標示 |
-| 出勤管理 | 固定地點打卡終端、學生證 UID／帳號打卡、離線佇列、漏刷與遲到事由、管理員核對、確認計薪時數 |
+| 出勤管理 | Windows 打卡終端、學生證／線上帳號打卡、離線刷卡補傳、漏刷與遲到事由、出勤補正、計薪時數核對 |
+| 工作日誌 | 工讀生及值班／保全日誌、送審與退回修訂、操作歷程、管理員內部備註與提及、分頁查詢、CSV 匯出與 Outlook 日報 |
 | 人力配置 | 學生群組、缺員／人力需求、指定全部學生／群組／個別學生開放、申請與核准 |
 | 帳號與名冊 | 多管理員、工讀生帳號、臨時密碼、首次登入強制改密碼、名冊多欄排序、帳號封存與復原 |
 | 證件管理 | 外籍生居留證正反面、工作證 1–2 頁、加密私有保存、管理員欄位與影像併同審核、退回補件、效期提醒、保存期限與排程清理 |
 | 薪資與報表 | 即時工時／薪資試算、有效日最低工資、勞健保與雇主成本設定、月報、每日時數矩陣、排班／薪資／流程／證件報表 CSV 或 XLSX |
-| 通知中心 | 以「未完成／已完成」管理，不以已讀取代完成；儀表板刷新即時核對，背景維護補充定期同步 |
+| 通知中心 | 依「未完成／已完成」管理；開啟或刷新儀表板與通知中心時即時核對，其他頁面讀取既有通知 |
 | 維運與稽核 | 來源 IP、User-Agent、route、動作與安全摘要、設定前後差異、自動驗證備份、隔離式復原演練、Windows Launcher 與 Watchdog |
 
 > OCR 已依實際使用需求移除。證件資料由工讀生對照完整影像填寫，再由管理員人工核對，系統不會以辨識結果自動覆寫正式資料。
@@ -56,6 +58,7 @@
 - 審核請假、換班、缺員申請、證件與出勤異常。
 - 維護學生群組、工讀生及其他管理員帳號，並封存或復原帳號。
 - 核對排班時數、出勤結果與計薪時數，匯出管理報表。
+- 審核、退回、結案或作廢工作日誌，查閱單篇操作歷程，並管理昨日日誌寄送。
 - 查詢安全事件、操作稽核、設定變更差異、備份及復原演練結果。
 
 ### 工讀生 Student
@@ -67,13 +70,21 @@
 - 查看可申請的缺員需求、送出或取消申請。
 - 維護聯絡資料、修改密碼、上傳個人證件及查看退回原因。
 - 登錄學生證、查看個人出勤、填寫遲到或漏刷原因。
+- 在下班打卡時填寫工作日誌，也可從「我的工作日誌」補齊待確認的卡別或日誌。
+
+### 值班／保全 Duty Staff
+
+- 建立指定日期及班次的日誌草稿，送出審核，並查看自己的審核結果與歷程。
+- 收到退回後可依備註修訂並重新送出。管理員內部備註及提及只對管理員可見。
 
 ### 打卡終端 Attendance Terminal
 
 - 以獨立 Windows 程式連接鍵盤模擬讀卡機，支援學生證與在線帳號打卡。
-- 使用 Windows DPAPI 保護本機設定與離線佇列；帳號密碼不落地。
+- 使用 Windows DPAPI 保護本機設定與離線刷卡資料。帳號打卡需在線，密碼只在記憶體使用。
+- 新版首次啟動會清理舊版已完成事件的請求內容，保留尚未同步的刷卡紀錄。無法讀取的單筆會隔離，後續刷卡可繼續同步。
+- 終端顯示待傳、拒收及無法讀取的筆數。中央收到健康回報後，管理員可在儀表板和打卡設定查閱。
 - HTTPS 模式支援短效註冊碼；隔離內網的 `ENCRYPTED_HTTP` 模式使用一次性、限時且受密碼保護的 `.dormclock` 註冊包。
-- 每台裝置採獨立密鑰與 AES-256-GCM 請求／回應保護，並驗證時間、request ID、裝置狀態與選配 CIDR。
+- 每台裝置採獨立密鑰。HTTPS 模式搭配請求簽章，`ENCRYPTED_HTTP` 模式以 AES-256-GCM 保護請求與回應。中央也會驗證時間、請求識別、裝置狀態及選配的 CIDR。
 - 回報電腦名稱與網路介面識別資料供管理員核對；MAC 位址僅作輔助識別，不能視為不可偽造的身分憑證。
 
 詳細安裝方式請見 [打卡終端說明](attendance-terminal/README.md)。
@@ -89,7 +100,7 @@
 - 「法規每週限制」與「薪資」皆以班別實際設定時數為準，不以畫面文字推算。
 - 每週重複系列採全有或全無交易；可刪除單筆、本筆及後續，或整個系列。
 - 新排班可先保存為草稿；學生端及正式班表只顯示已發布排班。
-- 月份鎖定只限制該月排班異動，不與薪資結算綁定；薪資會依已發布排班與已確認計薪時數即時更新。
+- 月份鎖定與薪資試算分開。鎖定後仍可查看薪資試算及核對計薪時數，部分出勤補正則須先解鎖。
 - 所有關鍵驗證由後端執行；前端提示只用於改善操作體驗。
 
 ### 請假與換班
@@ -118,7 +129,7 @@
 
 ```mermaid
 flowchart LR
-    A[管理員／工讀生瀏覽器] --> B[Apache HTTPS Reverse Proxy]
+    A[管理員／工讀生／值班保全瀏覽器] --> B[Apache HTTPS Reverse Proxy]
     T[Windows 打卡終端] -->|HTTPS 或隔離內網加密 API| B
     B --> C[Waitress + Flask]
     C --> D[RBAC / CSRF / Server-side Session]
@@ -127,7 +138,7 @@ flowchart LR
     E -. DATABASE_URL .-> G[(PostgreSQL 可切換)]
     C --> H[加密私有文件儲存]
     I[APScheduler 維護工作] --> C
-    I --> J[通知同步／文件清理／驗證備份]
+    I --> J[通知同步／文件清理／備份復原演練／排程寄送]
 ```
 
 | 層級 | 技術與設計 |
@@ -136,7 +147,7 @@ flowchart LR
 | Authentication | Flask-Login、伺服器端 session、Argon2 密碼雜湊 |
 | Data | SQLAlchemy、Flask-Migrate／Alembic、SQLite；可由 `DATABASE_URL` 切換 PostgreSQL |
 | Frontend | Bootstrap 5、Bootstrap Icons、FullCalendar、Vanilla JavaScript；第三方靜態檔已置於本機 |
-| Scheduling | APScheduler 執行通知、文件清理與備份維護工作 |
+| Scheduling | APScheduler 執行通知、文件清理、備份、復原演練與日誌排程寄送 |
 | Production | Windows、Waitress、XAMPP Apache reverse proxy、Launcher、Watchdog |
 | Testing | pytest，涵蓋權限、排班、工作流程、文件、報表、打卡、安全及部署 |
 
@@ -202,6 +213,8 @@ Client ──HTTPS──> XAMPP Apache ──loopback──> Waitress ──> Fl
 - [Private Git 安全更新與失敗復原](deployment/GIT_UPDATE_GUIDE.md)
 - [HTTP 搬移與 seed 復原](deployment/HTTP_MIGRATION_AND_SEED_RECOVERY_ZH_TW.md)
 
+更新已部署的打卡系統時，先備份中央資料，使用 Launcher 或部署流程套用資料庫 migration。各台終端關閉打卡程式後，再替換新版 `DormAttendanceKiosk.exe` 並從打卡 Launcher 啟動。重啟後可在中央「設定 → 打卡設定」確認終端回報。應保留各台終端的本機資料目錄及離線佇列。
+
 ## 昨日日誌寄送
 
 管理員從「工作日誌審核 → 昨日日誌寄送」進入，可維護模板、寄件信箱、收件人和群組，再選擇 To、Cc 或 Bcc。Email 的 HTML 內文表格固定使用班別、填寫人、工作內容三欄。日期與筆數列在表格上方。
@@ -222,10 +235,11 @@ Client ──HTTPS──> XAMPP Apache ──loopback──> Waitress ──> Fl
 - 密碼使用 Argon2 雜湊，不儲存或記錄明文密碼。
 - 登入成功後更換 server-side Session ID；Cookie 使用 `HttpOnly`、`SameSite`，正式 HTTPS 環境啟用 `Secure`。
 - 登入失敗依帳號與來源 IP 套用時間窗限流。
-- 所有狀態變更請求均有 CSRF 防護；ADMIN／STUDENT 權限由後端強制驗證。
+- 瀏覽器的狀態變更表單使用 CSRF 防護。管理員、工讀生與值班／保全權限由後端驗證，打卡 API 使用裝置認證。
 - 回應包含 CSP 與其他安全標頭；正式部署仍須由 HTTPS 提供傳輸層保護。
 - 稽核記錄保存時間、操作者、IP、User-Agent、HTTP method、route、動作、安全摘要及設定前後差異。
-- 完整證號、密碼、OCR 原文與證件影像不寫入 application log 或 audit log。
+- 完整證號、密碼與證件影像不得寫入應用程式或稽核記錄。
+- CSV 與 XLSX 將使用者提供的文字欄位與系統合計公式分開處理，避免開啟報表時把日誌、姓名等輸入當成公式。
 - 證件移除 EXIF、重新編碼後以 Fernet 加密，保存於非 `static` 私有路徑；下載時重新驗證登入者與權限。
 - 文件主金鑰與備份不一致時拒絕啟動，避免使用錯誤金鑰造成不可逆資料損失。
 - 打卡裝置的 IP、電腦名稱及 MAC 僅作裝置核對線索；任何單一網路識別值都不能取代密鑰驗證。
@@ -238,10 +252,10 @@ Client ──HTTPS──> XAMPP Apache ──loopback──> Waitress ──> Fl
 - SQLite 使用 online backup API 產生一致性快照，並與應用程式內文件異動協調，降低資料庫與文件跨時間點不一致的風險。
 - 備份完成後驗證 manifest、每個檔案的 SHA-256、SQLite `PRAGMA integrity_check`。
 - 額外逐筆確認 `StaffDocument.storage_key` 的檔案存在、可解密，且解密內容雜湊符合 metadata。
-- 復原演練會在隔離暫存目錄解壓、驗證 migration／資料庫與加密文件，不覆寫正式資料。
+- 復原演練會在隔離暫存目錄還原副本，執行 migration、測試登入及受權限保護的報表下載，並驗證證件與已保存的 Outlook 授權資料可解密。
 - 備份結果、驗證錯誤與演練結果可由管理員查詢並留存稽核。
 
-手動執行備份：
+手動執行備份及演練。請將範例 ID 換成有效的管理員使用者 ID。
 
 ```powershell
 python -m flask --app wsgi.py backup-run --actor-user-id 1
@@ -255,7 +269,7 @@ python -m flask --app wsgi.py backup-drill --actor-user-id 1
 ## 測試
 
 ```powershell
-python -m pytest -q
+python -m pytest tests -q
 ```
 
 測試套件涵蓋：
@@ -266,6 +280,7 @@ python -m pytest -q
 - 證件權限、加密、清理、備份完整性及復原演練。
 - 出勤終端、離線事件、裝置管理、核對與計薪時數。
 - 月報、每日時數表、薪資與其他匯出內容。
+- 值班日誌審核、過期審核畫面保護、搜尋分頁、Outlook 預覽與寄送狀態。
 - Windows 部署、Launcher、Watchdog 與資料搬移腳本。
 
 每次更新建議至少執行：
@@ -273,7 +288,7 @@ python -m pytest -q
 ```powershell
 python -m pip install -r requirements-dev.txt
 python -m flask --app wsgi.py db upgrade
-python -m pytest -q
+python -m pytest tests -q
 ```
 
 正式環境更新請優先使用 Launcher 或 [安全更新流程](deployment/GIT_UPDATE_GUIDE.md)，讓更新前備份、migration、測試及失敗回復依固定順序執行。
@@ -286,6 +301,7 @@ python -m pytest -q
 │  ├─ admin/              # 管理員路由：排班、出勤、報表、設定與維運
 │  ├─ attendance_api/     # 打卡裝置 API
 │  ├─ auth/               # 登入、登出與密碼流程
+│  ├─ duty/               # 值班／保全工作日誌
 │  ├─ services/           # 排班、通知、備份、文件、薪資等業務服務
 │  ├─ student/            # 工讀生功能
 │  ├─ templates/          # Jinja2 中英雙語介面
@@ -310,7 +326,9 @@ python -m pytest -q
 
 | 日期 | 版本節點 | 主要內容 |
 | --- | --- | --- |
-| 2026-08-24 | 當前版本 | 剔除Trusted Commit 要求 |
+| 2026-12-07 | [`f3c3c94`](https://github.com/MiniDora1122/yzudorm-staff-system/commit/f3c3c94) | 新增工讀生與值班／保全工作日誌、出勤補正、Outlook 日報。改善終端帳密處理、離線佇列、報表輸出、通知與隔離復原演練 |
+| 2026-12-06 | [`64a1ca1`](https://github.com/MiniDora1122/yzudorm-staff-system/commit/64a1ca1) | 加強 Git 更新期間的正式資料保護 |
+| 2026-08-24 | [`49976e3`](https://github.com/MiniDora1122/yzudorm-staff-system/commit/49976e3) | 更新改為線上驗證，取消手動輸入 trusted commit |
 | 2026-08-24 | [`58a2624`](https://github.com/MiniDora1122/yzudorm-staff-system/commit/58a2624) | Session 固定攻擊防護、登入限流、安全回應標頭、時區篩選修正、通知同步分流、SQLite 寫入協調、一致性備份與文件可解密驗證、復原演練、有效日最低工資、可排班時段、出勤核對與計薪時數、月份結束檢查清單 |
 | 2026-08-23 | [`3e5b41b`](https://github.com/MiniDora1122/yzudorm-staff-system/commit/3e5b41b) | 修正自動備份；新增一次性限時打卡註冊包、裝置網路介面識別與打卡流程調整 |
 | 2026-08-20 | [`99f45f4`](https://github.com/MiniDora1122/yzudorm-staff-system/commit/99f45f4) | 修正代理來源 IP 判定並加入上下班打卡功能 |
