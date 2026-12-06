@@ -447,3 +447,47 @@ def test_history_preserves_review_notes_and_hides_internal_discussion(app, clien
         assert 'PUBLIC_AUTHOR_REPLY' in history
         assert 'INTERNAL_FOLLOW_UP' not in page and '@history-admin' not in page
         assert '<script>bad</script>' not in page
+
+
+@pytest.mark.parametrize('query', ['', 'status=SUBMITTED&q=KEEP_QUEUE&page=2', 'status=SUBMITTED&mentioned=1'])
+def test_review_returns_to_original_work_log_list(app, client, query):
+    from urllib.parse import parse_qs, urlsplit
+    from html import unescape
+    with app.app_context():
+        logs = [create_log(actor_user_id=2, work_date=local_today(), content=f'KEEP_QUEUE {i}',
+                           log_type=WorkLogType.STUDENT_SHIFT, status=WorkLogStatus.SUBMITTED)
+                for i in range(27)]
+        other = User(username='queue-admin', display_name='Queue admin', role=Role.ADMIN)
+        other.set_password('QueueAdmin!2026')
+        db.session.add(other)
+        db.session.flush()
+        if 'mentioned' in query:
+            for item in logs:
+                add_comment(item, actor_user_id=other.id, body='@admin-test 請確認')
+        db.session.commit()
+    login(client)
+    source = '/admin/work-logs' + ('?' + query if query else '')
+    page = client.get(source).get_data(as_text=True)
+    action = unescape(re.search(r'action="([^"]+/review[^"]*)"', page).group(1))
+    assert parse_qs(urlsplit(action).query) == parse_qs(query)
+    result = client.post(action, data={'decision': 'APPROVE_AND_CLOSE'})
+    target = urlsplit(result.location)
+    assert target.path == '/admin/work-logs'
+    assert parse_qs(target.query) == parse_qs(query)
+    assert 'log_id' not in parse_qs(target.query)
+    page = client.get(result.location).get_data(as_text=True)
+    assert 'KEEP_QUEUE' in page
+    reviewed_id = int(urlsplit(action).path.split('/')[-2])
+    with app.app_context():
+        assert db.session.get(WorkLog, reviewed_id).status == WorkLogStatus.CLOSED
+
+
+def test_failed_review_keeps_filters_and_does_not_close_log(app, client, mention_logs):
+    log_id = mention_logs[0]
+    login(client)
+    response = client.post(f'/admin/work-logs/{log_id}/review?status=SUBMITTED&q=MENTION',
+                           data={'decision':'APPROVE_AND_CLOSE', 'version':'stale'})
+    assert '?status=SUBMITTED&q=MENTION' in response.location
+    assert 'log_id=' not in response.location
+    with app.app_context():
+        assert db.session.get(WorkLog, log_id).status == WorkLogStatus.SUBMITTED

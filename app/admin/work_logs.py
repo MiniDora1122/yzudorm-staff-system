@@ -1,5 +1,6 @@
 from datetime import date, timedelta
 import re
+from urllib.parse import urlencode
 
 from flask import flash, make_response, redirect, render_template, request, url_for
 from sqlalchemy.orm import joinedload
@@ -140,7 +141,8 @@ def review_work_log(log_id: int):
         db.session.commit(); flash("日誌審核結果已儲存。", "success")
     except ValueError as exc:
         db.session.rollback(); flash(str(exc), "danger")
-    return redirect(url_for("admin.work_logs_page", log_id=log_id, _anchor=f"work-log-{log_id}"))
+    query = urlencode(list(request.args.items(multi=True)))
+    return redirect(url_for("admin.work_logs_page") + (f"?{query}" if query else "") + f"#work-log-{log_id}")
 
 
 @bp.post("/work-logs/<int:log_id>/comments")

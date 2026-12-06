@@ -48,7 +48,7 @@
 {% if log.status.value in ['SUBMITTED','IN_REVIEW','NEEDS_REVISION','APPROVED'] %}
 <div class="row g-3">
   <div class="col-lg-7">
-    <form method="post" action="{{ url_for('admin.review_work_log', log_id=log.id) }}" class="d-flex flex-wrap gap-2">
+    <form method="post" action="{{ url_for('admin.review_work_log', log_id=log.id) }}{% if request.query_string %}?{{ request.query_string.decode() }}{% endif %}" class="d-flex flex-wrap gap-2">
       <input type="hidden" name="version" value="{{ log.updated_at.isoformat() }}">
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
       <label class="w-100" for="review-note-{{ log.id }}">審核備註（退回時必填） / Review note (required for return)</label>
