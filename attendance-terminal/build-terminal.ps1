@@ -18,9 +18,14 @@ if ($runningKiosk) {
 if ($Clean -and (Test-Path -LiteralPath $output)) { Remove-Item -LiteralPath $output }
 if ($Clean -and (Test-Path -LiteralPath $kiosk)) { Remove-Item -LiteralPath $kiosk }
 if (-not (Test-Path -LiteralPath $builderPython)) { throw "Development Python environment not found: $builderPython" }
+$tlsPolicyPath = & $builderPython -c "from pathlib import Path; import ssl; print(Path(ssl.__file__).with_name('codex-rejected-cas.pem'))"
+$sslData = @()
+if ($tlsPolicyPath -and (Test-Path -LiteralPath $tlsPolicyPath -PathType Leaf)) {
+    $sslData = @("--add-data", ("${tlsPolicyPath}:."))
+}
 & $builderPython -m PyInstaller --noconfirm --clean --onefile --windowed `
     --name DormAttendanceKiosk --distpath $root --workpath (Join-Path $root ".build\work") `
-    --specpath (Join-Path $root ".build") (Join-Path $root "attendance_terminal.py")
+    --specpath (Join-Path $root ".build") @sslData (Join-Path $root "attendance_terminal.py")
 if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $kiosk)) { throw "Attendance kiosk compilation failed." }
 & $compiler /nologo /target:winexe /optimize+ /platform:anycpu `
     /reference:System.dll /reference:System.Core.dll /reference:System.Drawing.dll /reference:System.Windows.Forms.dll `

@@ -3,42 +3,52 @@ from __future__ import annotations
 
 from flask import flash, redirect, render_template, request, url_for
 from flask_login import current_user
-from sqlalchemy.orm import joinedload, selectinload
 
 from . import bp
 from ..decorators import role_required
 from ..extensions import db
-from ..models import AttendanceDevice, AttendanceEvent, AttendanceStatus, CardStatus, Role, Shift, StaffCard
-from ..services.attendance import AttendanceError, submit_reason
+from ..models import AttendanceDirection, AttendanceEvent, AttendanceStatus, CardStatus, Role, StaffCard
+from ..services.attendance import AttendanceError, select_punch_direction, submit_reason
+from ..services.attendance_records import attendance_records
+from ..services.scheduling import schedule_serialized
 
 
 @bp.get("/attendance")
 @role_required(Role.STUDENT)
 def attendance_page():
     profile = current_user.staff_profile
-    events = []
+    records, pagination = [], None
     cards = []
     if profile:
-        events = db.session.scalars(
-            db.select(AttendanceEvent)
-            .options(
-                joinedload(AttendanceEvent.device).joinedload(AttendanceDevice.location),
-                joinedload(AttendanceEvent.shift).joinedload(Shift.shift_type),
-                joinedload(AttendanceEvent.reviewer),
-                selectinload(AttendanceEvent.review_history),
-            )
-            .where(AttendanceEvent.staff_id == profile.id)
-            .order_by(AttendanceEvent.occurred_at.desc())
-            .limit(100)
-        ).all()
+        records, pagination = attendance_records(
+            staff_id=profile.id, page=max(1, request.args.get("page", 1, type=int)),
+        )
         cards = db.session.scalars(
             db.select(StaffCard).where(StaffCard.staff_id == profile.id).order_by(StaffCard.registered_at.desc())
         ).all()
     return render_template(
-        "student/attendance.html", events=events, cards=cards,
+        "student/attendance.html", records=records, pagination=pagination, cards=cards,
         reason_required={AttendanceStatus.LATE_REASON_REQUIRED, AttendanceStatus.MISSING_CLOCK_IN, AttendanceStatus.RETURNED},
         card_status=CardStatus,
     )
+
+
+@bp.post("/attendance/<int:event_id>/direction")
+@role_required(Role.STUDENT)
+@schedule_serialized
+def select_attendance_direction(event_id: int):
+    event = db.get_or_404(AttendanceEvent, event_id)
+    if not current_user.staff_profile or event.staff_id != current_user.staff_profile.id:
+        return ("Not found", 404)
+    try:
+        direction = AttendanceDirection(request.form.get("direction", ""))
+        select_punch_direction(event, direction)
+        db.session.commit()
+        flash("已確認上班卡。" if direction == AttendanceDirection.IN else "已記錄時間，請送出工作日誌完成下班打卡。", "success")
+    except ValueError as exc:
+        db.session.rollback()
+        flash(str(exc), "danger")
+    return redirect(url_for("student.work_logs_page", _anchor="punch-logs"))
 
 
 @bp.post("/attendance/<int:event_id>/reason")

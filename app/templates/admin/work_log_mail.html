@@ -1,0 +1,113 @@
+{% extends "base.html" %}
+{% from "admin/_work_log_mail_plan.html" import plan_fields %}
+{% block title %}昨日日誌寄送｜宿舍工讀生系統{% endblock %}
+{% block content %}
+<div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+  <h1 class="h2 mb-0">昨日日誌寄送</h1>
+  <a class="btn btn-outline-secondary" href="{{ url_for('admin.work_logs_page') }}">返回工作日誌</a>
+</div>
+<nav class="d-flex flex-wrap gap-2 mb-3" aria-label="日誌寄送設定">
+  {% for kind, label in kinds.items() %}
+  <a class="btn btn-outline-primary" href="{{ url_for('admin.work_log_mail_option', kind=kind) }}">{{ label }}管理</a>
+  {% endfor %}
+</nav>
+{% if not graph_configured %}
+<div class="alert alert-info">可先在手動預覽中複製日誌並開啟 Outlook。若要由系統直接寄送或每日排程寄出，請先在「寄件信箱管理」完成 Microsoft 授權。</div>
+{% endif %}
+<section class="card app-card mb-4"><div class="card-body">
+  <h2 class="h5">手動寄送</h2>
+  <p>工作日期 {{ date.strftime('%Y/%m/%d') }}。先選擇收件名單及日誌，再預覽並確認寄送。</p>
+  <form method="post" action="{{ url_for('admin.create_work_log_mail_batch') }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    {{ plan_fields(options, plan, 'manual') }}
+    <div class="d-flex flex-wrap align-items-end gap-3 my-3">
+      <div>
+        <label class="form-label" for="manual-shift">班別</label>
+        <select id="manual-shift" class="form-select" name="shift">
+          <option value="">全部班別</option>
+          {% for value in shifts %}
+          <option value="{{ value }}"{% if value == shift %} selected{% endif %}>{{ value }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <label class="form-check mb-2"><input class="form-check-input" type="checkbox" name="unsent" value="1"{% if plan.get('unsent') %} checked{% endif %}> 尚未寄給本次所有收件人</label>
+      <button class="btn btn-outline-primary" name="action" value="filter">套用篩選</button>
+    </div>
+    {% if rows %}
+    <div class="table-responsive">
+      <table class="table align-middle">
+        <thead><tr><th scope="col">寄送</th><th scope="col">班別</th><th scope="col">填寫人</th><th scope="col">工作內容</th></tr></thead>
+        <tbody>
+          {% for row in rows %}
+          <tr>
+            <td><input class="form-check-input" type="checkbox" name="log" value="{{ row.id }}" aria-label="寄送 {{ row.author }} 的日誌 {{ row.id }}" checked></td>
+            <td>{{ row.shift }}</td><td>{{ row.author }}</td><td class="text-break" style="white-space:pre-wrap">{{ row.content }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    <button class="btn btn-primary" name="action" value="preview">預覽郵件</button>
+    {% else %}
+    <p class="text-secondary mb-0">目前沒有符合條件的昨日日誌。</p>
+    {% endif %}
+  </form>
+</div></section>
+
+<section class="card app-card mb-4" id="schedule"><div class="card-body">
+  <h2 class="h5">每日排程</h2>
+  <p>定時使用台灣時間，彙整前一天所有已提交且未作廢的日誌。需審核的日報當天有效。</p>
+  <form method="post" action="{{ url_for('admin.save_work_log_mail_schedule') }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    {{ plan_fields(options, schedule.plan if schedule else {}, 'daily') }}
+    <div class="row g-3 mt-1 align-items-end">
+      <div class="col-sm-auto">
+        <label for="mail-send-time" class="form-label">每日時間</label>
+        <input id="mail-send-time" class="form-control" name="send_time" type="time" value="{{ schedule.send_time.strftime('%H:%M') if schedule else '08:30' }}" required>
+      </div>
+      <div class="col-sm-auto">
+        <label class="form-check"><input type="checkbox" class="form-check-input" name="enabled" value="1"{% if schedule and schedule.enabled %} checked{% endif %}> 啟用每日排程</label>
+        <label class="form-check"><input type="checkbox" class="form-check-input" name="needs_approval" value="1"{% if not schedule or schedule.needs_approval %} checked{% endif %}> 寄送前須管理員審核</label>
+      </div>
+      <div class="col-sm-auto"><button class="btn btn-primary">儲存排程</button></div>
+    </div>
+  </form>
+</div></section>
+
+<section class="card app-card mb-4" id="test-mail"><div class="card-body">
+  <h2 class="h5">測試 Outlook 寄送</h2>
+  <form class="row g-2 align-items-end" method="post" action="{{ url_for('admin.test_work_log_mail_connection') }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    {% for field, label in [('sender', '寄件信箱'), ('contact', '測試收件人')] %}
+    <div class="col-sm">
+      <label class="form-label" for="test-{{ field }}">{{ label }}</label>
+      <select class="form-select" name="{{ field }}" id="test-{{ field }}" required>
+        <option value="">請選擇</option>
+        {% for item in options if item.kind == field %}<option value="{{ item.id }}">{{ item.name }}（{{ item.data.email }}）</option>{% endfor %}
+      </select>
+    </div>
+    {% endfor %}
+    <div class="col-sm-auto"><button class="btn btn-outline-primary" data-confirm-action="確定寄出測試信？">寄出測試信</button></div>
+  </form>
+</div></section>
+
+<section class="card app-card mb-4"><div class="card-body">
+  <h2 class="h5">最近寄送紀錄</h2>
+  {% if history %}
+  <div class="table-responsive">
+    <table class="table align-middle mb-0"><thead><tr>
+      <th scope="col">日誌日期</th><th scope="col">來源</th><th scope="col">結果</th><th scope="col">建立時間</th>
+    </tr></thead><tbody>
+    {% for batch in history %}
+    <tr>
+      <td><a href="{{ url_for('admin.work_log_mail_batch', batch_id=batch.id) }}">{{ batch.work_date }} · #{{ batch.id }}</a></td>
+      <td>{{ '每日排程' if batch.scheduled_date else '手動' }}</td>
+      <td>{{ statuses[batch.status] }}</td><td>{{ batch.created_at | localdt }}</td>
+    </tr>
+    {% endfor %}
+    </tbody></table>
+  </div>
+  {% else %}<p class="text-secondary mb-0">目前沒有寄送紀錄。</p>{% endif %}
+</div></section>
+{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='js/requests.js') }}"></script>{% endblock %}

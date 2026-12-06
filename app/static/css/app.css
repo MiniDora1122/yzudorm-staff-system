@@ -430,4 +430,10 @@ body.schedule-printing #adminCalendar {
   .location-column-cell { width: 68px; min-width: 68px; max-width: 68px; }
   .location-row-label { padding: .2rem; font-size: .68rem; }
   .modal-dialog-scrollable .modal-content > form { max-height: calc(100vh - 1rem); }
+  .card.app-card .btn { min-height: 2.5rem; }
+  textarea.form-control { min-height: 7rem; }
 }
+
+.work-log-card { scroll-margin-top: 5rem; overflow-wrap: anywhere; }
+.work-log-mentioned { border: 2px solid #b77900; border-left-width: 6px; }
+.work-log-card:target { outline: 3px solid #1556a3; outline-offset: 3px; }

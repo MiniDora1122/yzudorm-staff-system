@@ -5,12 +5,14 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+from io import StringIO
 import json
 import os
 import socket
 import sqlite3
 import tempfile
 import zipfile
+import base64
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -110,6 +112,68 @@ def add_tree(
             add_file(archive, path, f"{archive_root}/{relative}", manifest_files)
 
 
+def _legacy_keys(env: dict[str, str | None], key_dir: Path) -> list[bytes]:
+    secrets = [str(env.get("SECRET_KEY") or "")]
+    recovery_env = key_dir / "backup" / "application-env.backup"
+    if recovery_env.is_file():
+        backup_secret = dotenv_values(recovery_env).get("SECRET_KEY")
+        if backup_secret:
+            secrets.append(str(backup_secret))
+    return [
+        base64.urlsafe_b64encode(hashlib.sha256(b"staff-document:" + secret.encode("utf-8")).digest())
+        for secret in dict.fromkeys(secrets) if secret
+    ]
+
+
+def _documents_match(keys: list[bytes], db_path: Path, document_dir: Path) -> bool:
+    try:
+        fernets = []
+        for key in keys:
+            try:
+                fernets.append(Fernet(key))
+            except (TypeError, ValueError):
+                continue
+        if not fernets:
+            return False
+        with sqlite3.connect(db_path) as connection:
+            table = connection.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='staff_documents'"
+            ).fetchone()
+            documents = connection.execute(
+                "SELECT storage_key, sha256 FROM staff_documents WHERE storage_key IS NOT NULL"
+            ).fetchall() if table else []
+        for storage_key, expected_sha256 in documents:
+            path = (document_dir / str(storage_key).replace(chr(92), "/")).resolve()
+            if document_dir != path and document_dir not in path.parents:
+                return False
+            encrypted = path.read_bytes()
+            matched = False
+            for fernet in fernets:
+                try:
+                    plaintext = fernet.decrypt(encrypted)
+                except InvalidToken:
+                    continue
+                if not expected_sha256 or sha256_bytes(plaintext) == expected_sha256:
+                    matched = True
+                    break
+            if not matched:
+                return False
+        return True
+    except (OSError, sqlite3.Error, TypeError, ValueError, InvalidToken):
+        return False
+
+
+def _document_key_candidates(env: dict[str, str | None], key_dir: Path) -> list[bytes]:
+    candidates = []
+    for path in (key_dir / "document-fernet.key", key_dir / "backup" / "document-fernet.key"):
+        if path.is_file():
+            try:
+                candidates.append(path.read_bytes().strip())
+            except OSError:
+                pass
+    return list(dict.fromkeys(candidates + _legacy_keys(env, key_dir)))
+
+
 def verify_backup(archive_path: Path) -> dict[str, object]:
     """Verify every manifest checksum and run SQLite integrity_check on the snapshot."""
     with zipfile.ZipFile(archive_path) as archive:
@@ -139,23 +203,47 @@ def verify_backup(archive_path: Path) -> dict[str, object]:
                 connection.close()
             if result != "ok":
                 raise RuntimeError(f"SQLite integrity_check failed: {result}")
-            fernet = None
+            fernets: list[Fernet] = []
             if documents:
-                key_name = "instance/private_keys/document-fernet.key"
-                backup_key_name = "instance/private_keys/backup/document-fernet.key"
-                try:
-                    key = archive.read(key_name if key_name in archive.namelist() else backup_key_name).strip()
-                    fernet = Fernet(key)
-                except (KeyError, TypeError, ValueError) as exc:
-                    raise RuntimeError("Backup document encryption key is missing or invalid.") from exc
+                for key_name in (
+                    "instance/private_keys/document-fernet.key",
+                    "instance/private_keys/backup/document-fernet.key",
+                ):
+                    if key_name in archive.namelist():
+                        try:
+                            fernets.append(Fernet(archive.read(key_name).strip()))
+                        except (TypeError, ValueError):
+                            pass
+                for env_name in (".env", "instance/private_keys/backup/application-env.backup"):
+                    try:
+                        backup_env = dotenv_values(stream=StringIO(archive.read(env_name).decode("utf-8")))
+                        secret = backup_env.get("SECRET_KEY")
+                        if secret:
+                            fernets.append(Fernet(base64.urlsafe_b64encode(
+                                hashlib.sha256(b"staff-document:" + str(secret).encode("utf-8")).digest()
+                            )))
+                    except (KeyError, TypeError, ValueError, UnicodeDecodeError):
+                        continue
+                if not fernets:
+                    raise RuntimeError("Backup document encryption key is missing or invalid.")
             for storage_key, expected_sha256 in documents:
                 archive_name = f"instance/private_documents/{str(storage_key).replace(chr(92), '/')}"
                 try:
-                    plaintext = fernet.decrypt(archive.read(archive_name))
+                    encrypted = archive.read(archive_name)
+                    plaintext = None
+                    for fernet in fernets:
+                        try:
+                            candidate = fernet.decrypt(encrypted)
+                        except InvalidToken:
+                            continue
+                        if expected_sha256 and sha256_bytes(candidate) != expected_sha256:
+                            continue
+                        plaintext = candidate
+                        break
+                    if plaintext is None:
+                        raise InvalidToken
                 except (KeyError, InvalidToken) as exc:
                     raise RuntimeError(f"Backup document is missing or cannot be decrypted: {storage_key}") from exc
-                if expected_sha256 and sha256_bytes(plaintext) != expected_sha256:
-                    raise RuntimeError(f"Backup document plaintext checksum failed: {storage_key}")
             manifest["verified_document_count"] = len(documents)
     return manifest
 
@@ -187,6 +275,9 @@ def create_backup(
         raise RuntimeError(f"SQLite database not found: {db_path}")
     if not key_dir.is_dir():
         raise RuntimeError(f"Document key directory not found: {key_dir}")
+    key_candidates = _document_key_candidates(env, key_dir)
+    if not _documents_match(key_candidates, db_path, document_dir):
+        raise RuntimeError("文件金鑰無法解密既有文件；請從可用備份還原原金鑰後再備份。")
 
     destination.parent.mkdir(parents=True, exist_ok=True)
     temporary_destination = destination.with_name(f".{destination.name}.tmp")

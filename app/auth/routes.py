@@ -19,7 +19,7 @@ def is_safe_redirect(target: str) -> bool:
 
 
 def home_for(user: User):
-    endpoint = "admin.dashboard" if user.role == Role.ADMIN else "student.dashboard"
+    endpoint = "admin.dashboard" if user.role == Role.ADMIN else "duty.dashboard" if user.role == Role.DUTY_STAFF else "student.dashboard"
     return url_for(endpoint)
 
 
@@ -44,10 +44,18 @@ def login_is_throttled(user: User | None) -> bool:
     ip_count = db.session.scalar(failed.where(AuditLog.ip_address == ip_address)) or 0
     if ip_count >= current_app.config["LOGIN_RATE_IP_LIMIT"]:
         return True
-    if user is None:
+    # Account lockout is persisted on User; audit counts remain useful for IP throttling
+    # without making an unlocked account impossible to recover after a restart.
+    return False
+
+
+def login_lock_active(user: User | None) -> bool:
+    if user is None or not user.login_locked_until:
         return False
-    account_count = db.session.scalar(failed.where(AuditLog.actor_user_id == user.id)) or 0
-    return account_count >= current_app.config["LOGIN_RATE_ACCOUNT_LIMIT"]
+    locked_until = user.login_locked_until
+    if locked_until.tzinfo is None:
+        locked_until = locked_until.replace(tzinfo=timezone.utc)
+    return locked_until > datetime.now(timezone.utc)
 
 
 @bp.before_app_request
@@ -71,6 +79,11 @@ def login():
         user = db.session.scalar(
             db.select(User).where(User.username == form.username.data.strip())
         )
+        if login_lock_active(user):
+            add_audit(user.id, "LOGIN_LOCKED_ATTEMPT", "User", user.id, "暫時鎖定中的帳號嘗試登入")
+            db.session.commit()
+            flash("此帳號因多次密碼錯誤暫時禁止登入，請聯絡管理員解鎖。 / This account is temporarily locked after too many failed attempts.", "danger")
+            return render_template("auth/login.html", form=form), 429
         if login_is_throttled(user):
             add_audit(
                 user.id if user is not None else None,
@@ -84,6 +97,12 @@ def login():
             response = render_template("auth/login.html", form=form), 429
             return response
         if user is None or not user.is_active or not user.check_password(form.password.data):
+            if user is not None and user.is_active:
+                user.failed_login_count += 1
+                if user.failed_login_count >= current_app.config["LOGIN_RATE_ACCOUNT_LIMIT"]:
+                    user.login_locked_until = datetime.now(timezone.utc) + timedelta(
+                        minutes=current_app.config["LOGIN_RATE_WINDOW_MINUTES"]
+                    )
             add_audit(
                 user.id if user is not None else None,
                 "LOGIN_FAILED",
@@ -96,6 +115,8 @@ def login():
             return render_template("auth/login.html", form=form), 401
 
         user.last_login_at = datetime.now(timezone.utc)
+        user.failed_login_count = 0
+        user.login_locked_until = None
         add_audit(user.id, "LOGIN_SUCCEEDED", "User", user.id, "帳號登入成功")
         db.session.commit()
         current_app.session_interface.regenerate(session)

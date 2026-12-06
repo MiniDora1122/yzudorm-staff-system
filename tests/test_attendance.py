@@ -108,6 +108,19 @@ def encrypted_post(client, path, payload, *, secret=SECRET):
     return response, result, json.dumps(envelope).encode()
 
 
+def test_signed_health_reports_queue_counts_without_accepting_invalid_values(client, app, monkeypatch):
+    import app.services.attendance as attendance
+
+    monkeypatch.setattr(attendance, "utc_now", lambda: FIXED_NOW)
+    setup_attendance(app)
+    counts = {"pending": 3, "rejected": 2, "unreadable": 1}
+    assert signed_post(client, "/attendance-api/health", {"queue": counts}).status_code == 200
+    assert signed_post(client, "/attendance-api/health", {"queue": counts | {"pending": True}}).status_code == 200
+    login(client)
+    assert "待傳 3".encode() in client.get("/admin/").data
+    assert "拒收 2".encode() in client.get("/admin/settings/attendance").data
+
+
 def test_only_signed_registered_device_can_punch_and_duplicate_is_idempotent(client, app, monkeypatch):
     import app.services.attendance as attendance
     monkeypatch.setattr(attendance, "utc_now", lambda: FIXED_NOW)

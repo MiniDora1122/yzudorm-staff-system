@@ -111,7 +111,7 @@ def backup_restore_drill(run_id: int):
     if run.status != "SUCCESS":
         flash("只有成功的備份可以執行復原演練。 / Only successful backups can be tested.", "danger")
     elif run_restore_drill(run, actor_user_id=current_user.id):
-        flash("復原演練成功：資料庫、文件與解密金鑰均可使用。 / Restore drill passed.", "success")
+        flash("隔離復原演練通過，已驗證 migration、登入、報表與解密。 / Isolated restore drill passed.", "success")
     else:
         flash(f"復原演練失敗：{run.last_drill_message}", "danger")
     return redirect(url_for("admin.operations_page", month=request.form.get("month")))

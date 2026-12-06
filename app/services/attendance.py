@@ -21,6 +21,7 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
 from flask import current_app, request
+from sqlalchemy import or_
 from sqlalchemy.exc import IntegrityError
 
 from ..extensions import db
@@ -36,17 +37,23 @@ from ..models import (
     AttendanceReviewHistory,
     AttendanceStatus,
     CardStatus,
+    PunchStep,
     Shift,
     ShiftPublicationStatus,
     ShiftStatus,
     ShiftType,
     StaffCard,
     StaffProfile,
+    StaffType,
     User,
+    WorkLog,
+    WorkLogStatus,
+    WorkLogType,
     utc_now,
 )
 from .audit import add_audit
 from .notifications import complete_notification, notify_admins, notify_user
+from .work_logs import submit_log
 
 
 class AttendanceError(ValueError):
@@ -467,27 +474,31 @@ def classify_punch(profile: StaffProfile, device: AttendanceDevice, occurred_at:
             candidates.append((distance, shift, shift_start, shift_end))
     if not candidates:
         return {"shift": None, "direction": AttendanceDirection.UNKNOWN, "status": AttendanceStatus.UNMATCHED, "late": 0}
-    chosen = None
+    available = []
+    duplicates = []
     for _, shift, shift_start, shift_end in sorted(candidates, key=lambda item: item[0]):
         existing = db.session.scalars(
             db.select(AttendanceEvent).where(
                 AttendanceEvent.shift_id == shift.id,
                 AttendanceEvent.staff_id == profile.id,
-                AttendanceEvent.status != AttendanceStatus.DUPLICATE,
+                AttendanceEvent.status.notin_({AttendanceStatus.DUPLICATE, AttendanceStatus.REJECTED}),
             ).order_by(AttendanceEvent.occurred_at)
         ).all()
-        if not (
-            any(item.direction == AttendanceDirection.IN for item in existing)
-            and any(item.direction == AttendanceDirection.OUT for item in existing)
-        ):
-            chosen = (shift, shift_start, shift_end, existing)
-            break
-    if chosen is None:
-        return {"shift": None, "direction": AttendanceDirection.UNKNOWN, "status": AttendanceStatus.UNMATCHED, "late": 0}
-    shift, shift_start, shift_end, existing = chosen
-    last = existing[-1] if existing else None
-    if last and abs((occurred_at - _aware(last.occurred_at)).total_seconds()) <= p.duplicate_seconds:
+        has_in = any(item.direction == AttendanceDirection.IN for item in existing)
+        out = next((item for item in existing if item.direction == AttendanceDirection.OUT), None)
+        last = existing[-1] if existing else None
+        if out and out.punch_step == PunchStep.WORK_LOG:
+            return {"resume": out}
+        if last and abs((occurred_at - _aware(last.effective_time)).total_seconds()) <= p.duplicate_seconds:
+            duplicates.append((shift, last))
+        if not out:
+            available.append((not has_in, shift, shift_start, shift_end, existing))
+    if duplicates:
+        shift, last = duplicates[0]
         return {"shift": shift, "direction": last.direction, "status": AttendanceStatus.DUPLICATE, "late": 0}
+    if not available:
+        return {"shift": None, "direction": AttendanceDirection.UNKNOWN, "status": AttendanceStatus.UNMATCHED, "late": 0}
+    _, shift, shift_start, shift_end, existing = min(available, key=lambda item: item[0])
     has_in = any(item.direction == AttendanceDirection.IN for item in existing)
     has_out = any(item.direction == AttendanceDirection.OUT for item in existing)
     if has_in and not has_out:
@@ -546,7 +557,9 @@ def create_event(*, device: AttendanceDevice, profile: StaffProfile, card: Staff
             or _aware(existing.occurred_at) != occurred_at
         ):
             raise AttendanceError("EVENT_ID_REUSED", "事件識別碼已被不同的打卡資料使用。", 409)
-        return existing
+        original = original_punch(existing)
+        db.session.commit()
+        return original
     sequence_owner = db.session.scalar(
         db.select(AttendanceEvent).where(
             AttendanceEvent.device_id == device.id,
@@ -556,6 +569,15 @@ def create_event(*, device: AttendanceDevice, profile: StaffProfile, card: Staff
     if sequence_owner:
         raise AttendanceError("SEQUENCE_REUSED", "此裝置事件序號已被其他打卡資料使用。", 409)
     result = classify_punch(profile, device, occurred_at)
+    resume = result.get("resume")
+    if resume is None and result.get("status") == AttendanceStatus.UNMATCHED:
+        recent = recent_unmatched(profile, device, occurred_at, timedelta(seconds=policy().duplicate_seconds))
+        if recent and recent.punch_step == PunchStep.DIRECTION:
+            resume = recent
+        elif recent:
+            result = {"shift": None, "direction": recent.direction, "status": AttendanceStatus.DUPLICATE, "late": 0}
+    if resume is not None:
+        result = {"shift": resume.shift, "direction": resume.direction, "status": AttendanceStatus.DUPLICATE, "late": 0}
     event = AttendanceEvent(
         event_uuid=event_uuid,
         device_id=device.id,
@@ -570,8 +592,15 @@ def create_event(*, device: AttendanceDevice, profile: StaffProfile, card: Staff
         offline_synced=bool(payload.get("offline")),
         device_sequence=sequence,
         late_minutes=result["late"],
+        resume_event_uuid=resume.event_uuid if resume is not None else None,
     )
     db.session.add(event)
+    if event.status != AttendanceStatus.DUPLICATE:
+        event.punch_step = {
+            AttendanceDirection.UNKNOWN: PunchStep.DIRECTION,
+            AttendanceDirection.IN: PunchStep.COMPLETE,
+            AttendanceDirection.OUT: PunchStep.WORK_LOG,
+        }[event.direction]
     device.last_sequence = max(device.last_sequence, sequence)
     try:
         db.session.flush()
@@ -600,8 +629,149 @@ def create_event(*, device: AttendanceDevice, profile: StaffProfile, card: Staff
             message_en="Possible missing clock-in or unmatched shift.", target_url="/admin/attendance",
         )
     add_audit(profile.user_id, "ATTENDANCE_PUNCHED", "AttendanceEvent", event.id, f"{method.value} {event.direction.value}，狀態 {event.status.value}")
+    if event.punch_step in {PunchStep.COMPLETE, PunchStep.WORK_LOG}:
+        bind_punch_log(event)
     db.session.commit()
+    return resume if resume is not None else event
+
+
+def original_punch(event: AttendanceEvent) -> AttendanceEvent:
+    if event.resume_event_uuid:
+        original = db.session.scalar(db.select(AttendanceEvent).where(
+            AttendanceEvent.event_uuid == event.resume_event_uuid,
+            AttendanceEvent.staff_id == event.staff_id,
+        ))
+        if original is not None:
+            return original
     return event
+
+
+def recent_unmatched(profile: StaffProfile, device: AttendanceDevice, occurred_at: datetime,
+                     within: timedelta, *, exclude_id: int = 0) -> AttendanceEvent | None:
+    return db.session.scalar(db.select(AttendanceEvent).join(AttendanceEvent.device).where(
+        AttendanceEvent.staff_id == profile.id,
+        AttendanceDevice.location_id == device.location_id,
+        AttendanceEvent.status.notin_({AttendanceStatus.DUPLICATE, AttendanceStatus.REJECTED}),
+        AttendanceEvent.id != exclude_id,
+        AttendanceEvent.shift_id.is_(None),
+        AttendanceEvent.occurred_at >= occurred_at - within,
+        AttendanceEvent.occurred_at <= occurred_at,
+    ).order_by(AttendanceEvent.occurred_at.desc(), AttendanceEvent.id.desc()).limit(1))
+
+
+def punch_log(event: AttendanceEvent) -> WorkLog | None:
+    return db.session.scalar(db.select(WorkLog).where(or_(
+        WorkLog.clock_in_event_id == event.id, WorkLog.attendance_event_id == event.id,
+    )).order_by(WorkLog.id))
+
+
+def punch_work_date(event: AttendanceEvent) -> date:
+    return event.shift.shift_date if event.shift else _aware(event.effective_time).astimezone(
+        ZoneInfo(current_app.config["APP_TIMEZONE"])
+    ).date()
+
+
+def bind_punch_log(event: AttendanceEvent) -> WorkLog | None:
+    if event.staff is None or event.staff.staff_type != StaffType.STUDENT or event.direction == AttendanceDirection.UNKNOWN:
+        if event.punch_step == PunchStep.WORK_LOG:
+            event.punch_step = PunchStep.COMPLETE
+        return None
+    log = punch_log(event)
+    if log is None and event.direction == AttendanceDirection.OUT:
+        opened = db.session.scalars(db.select(WorkLog).join(
+            AttendanceEvent, WorkLog.clock_in_event_id == AttendanceEvent.id
+        ).where(
+            WorkLog.author_user_id == event.staff.user_id,
+            WorkLog.attendance_event_id.is_(None),
+            AttendanceEvent.direction == AttendanceDirection.IN,
+            AttendanceEvent.status.notin_({AttendanceStatus.DUPLICATE, AttendanceStatus.REJECTED}),
+        ).order_by(AttendanceEvent.occurred_at.desc())).all()
+        log = next((item for item in opened if
+            item.clock_in_event.location.id == event.location.id
+            and timedelta(0) < _aware(event.effective_time) - _aware(item.clock_in_event.effective_time) <= timedelta(hours=24)
+            and (item.shift_id == event.shift_id or item.shift_id is None or event.shift_id is None)
+        ), None)
+    if log is None:
+        log = WorkLog(author_user_id=event.staff.user_id, log_type=WorkLogType.STUDENT_SHIFT,
+                      title="工作日誌", content="", status=WorkLogStatus.DRAFT)
+        db.session.add(log)
+    if event.direction == AttendanceDirection.IN and log.clock_in_event_id is None:
+        log.clock_in_event = event
+    elif event.direction == AttendanceDirection.OUT:
+        log.attendance_event = event
+    anchor = event if event.shift else (log.clock_in_event or event)
+    log.shift = anchor.shift
+    log.work_date = punch_work_date(anchor)
+    log.location = event.location.name
+    db.session.flush()
+    return log
+
+
+def select_punch_direction(event: AttendanceEvent, direction: AttendanceDirection) -> AttendanceEvent:
+    if direction not in {AttendanceDirection.IN, AttendanceDirection.OUT}:
+        raise AttendanceError("INVALID_DIRECTION", "請選擇上班卡或下班卡。")
+    if event.direction == direction:
+        if event.resume_event_uuid:
+            return original_punch(event)
+        if event.punch_step in {PunchStep.WORK_LOG, PunchStep.COMPLETE}:
+            return event
+    if event.punch_step != PunchStep.DIRECTION or event.status != AttendanceStatus.UNMATCHED:
+        raise AttendanceError("DIRECTION_NOT_ALLOWED", "此打卡已確認卡別。", 409)
+    event.direction = direction
+    if direction == AttendanceDirection.OUT:
+        prior = recent_unmatched(event.staff, event.device, _aware(event.occurred_at), timedelta(hours=24), exclude_id=event.id)
+        if prior and prior.direction == direction and prior.punch_step == PunchStep.WORK_LOG:
+            event.status = AttendanceStatus.DUPLICATE
+            event.punch_step = None
+            event.resume_event_uuid = prior.event_uuid
+            complete_notification(f"ATTENDANCE_REVIEW:{event.id}")
+            return prior
+    event.punch_step = PunchStep.WORK_LOG if direction == AttendanceDirection.OUT else PunchStep.COMPLETE
+    bind_punch_log(event)
+    add_audit(event.staff.user_id, "ATTENDANCE_DIRECTION_SELECTED", "AttendanceEvent", event.id, direction.value)
+    return event
+
+
+def submit_punch_log(log: WorkLog, *, actor_user_id: int) -> None:
+    if not 1 <= len(log.content.strip()) <= 10000:
+        raise AttendanceError("WORK_LOG_REQUIRED", "日誌內容需為 1–10000 字。")
+    if log.clock_in_event_id and not log.attendance_event_id:
+        raise AttendanceError("CHECKOUT_REQUIRED", "請先打下班卡，工作中可先儲存草稿。", 409)
+    event = log.attendance_event
+    if event and event.status in {AttendanceStatus.DUPLICATE, AttendanceStatus.REJECTED}:
+        raise AttendanceError("CHECKOUT_REJECTED", "此下班卡須由管理員先完成補正。", 409)
+    submit_log(log, actor_user_id=actor_user_id)
+    if event and event.punch_step == PunchStep.WORK_LOG:
+        event.punch_step = PunchStep.COMPLETE
+        if event.shift and event.shift.reconciliation:
+            event.shift.reconciliation.needs_review = True
+        add_audit(actor_user_id, "ATTENDANCE_CHECKOUT_COMPLETED", "AttendanceEvent", event.id, "已提交日誌並完成下班打卡")
+
+
+def active_punch_logs(user_id: int) -> list[WorkLog]:
+    return db.session.scalars(db.select(WorkLog).where(
+        WorkLog.author_user_id == user_id,
+        WorkLog.status == WorkLogStatus.DRAFT,
+        or_(
+            WorkLog.attendance_event.has(
+                (AttendanceEvent.punch_step == PunchStep.WORK_LOG)
+                & (AttendanceEvent.status != AttendanceStatus.REJECTED)
+            ),
+            (WorkLog.attendance_event_id.is_(None) & WorkLog.clock_in_event.has(
+                AttendanceEvent.occurred_at >= utc_now() - timedelta(hours=24)
+            )),
+        ),
+    ).order_by(WorkLog.work_date.desc(), WorkLog.id.desc())).all()
+
+
+def pending_punch_directions(profile: StaffProfile | None) -> list[AttendanceEvent]:
+    if profile is None:
+        return []
+    return db.session.scalars(db.select(AttendanceEvent).where(
+        AttendanceEvent.staff_id == profile.id,
+        AttendanceEvent.punch_step == PunchStep.DIRECTION,
+        AttendanceEvent.status == AttendanceStatus.UNMATCHED,
+    ).order_by(AttendanceEvent.occurred_at.desc())).all()
 
 
 def submit_reason(event: AttendanceEvent, *, category: str, reason: str, claimed_arrival: str | None = None) -> None:
@@ -670,6 +840,8 @@ def review_event(event: AttendanceEvent, *, decision: str, note: str, actor_user
         event.status = AttendanceStatus.RETURNED
     else:
         event.status = AttendanceStatus.REJECTED
+        if event.punch_step == PunchStep.DIRECTION:
+            event.punch_step = None
     event.reviewed_by = actor_user_id
     event.reviewed_at = utc_now()
     event.review_note = note or None
@@ -705,10 +877,13 @@ def calculated_hours_for_shifts(shifts: list[Shift]) -> dict[int, Decimal | None
         return {}
     events = db.session.scalars(
         db.select(AttendanceEvent)
+        .join(Shift, AttendanceEvent.shift_id == Shift.id)
         .where(
             AttendanceEvent.shift_id.in_(shift_ids),
+            AttendanceEvent.staff_id == Shift.staff_id,
             AttendanceEvent.status.notin_({AttendanceStatus.DUPLICATE, AttendanceStatus.REJECTED}),
             AttendanceEvent.direction.in_({AttendanceDirection.IN, AttendanceDirection.OUT}),
+            or_(AttendanceEvent.punch_step.is_(None), AttendanceEvent.punch_step == PunchStep.COMPLETE),
         )
         .order_by(AttendanceEvent.occurred_at)
     ).all()
@@ -734,11 +909,15 @@ def calculated_hours_for_shifts(shifts: list[Shift]) -> dict[int, Decimal | None
 def _calculated_hours(
     events: list[AttendanceEvent], adjustments_by_event: dict[int, list[AttendanceAdjustment]]
 ) -> Decimal | None:
-    in_times = [event.occurred_at for event in events if event.direction == AttendanceDirection.IN]
-    out_times = [event.occurred_at for event in events if event.direction == AttendanceDirection.OUT]
+    in_times = [event.effective_time for event in events if event.direction == AttendanceDirection.IN]
+    out_times = [event.effective_time for event in events if event.direction == AttendanceDirection.OUT]
     for event in events:
-        for item in adjustments_by_event.get(event.id, []):
-            (in_times if item.direction == AttendanceDirection.IN else out_times).append(item.adjusted_at)
+        for direction, times in ((AttendanceDirection.IN, in_times), (AttendanceDirection.OUT, out_times)):
+            if not any(punch.direction == direction for punch in events):
+                adjustment = next((item for item in reversed(adjustments_by_event.get(event.id, []))
+                                   if item.direction == direction), None)
+                if adjustment:
+                    times.append(adjustment.adjusted_at)
     if not in_times or not out_times:
         return None
     started_at = min(_aware(value) for value in in_times)
@@ -762,13 +941,15 @@ def reconcile_shift_hours(
     note = note.strip()
     if not note or len(note) > 1000:
         raise AttendanceError("RECONCILIATION_NOTE_REQUIRED", "請填寫 1 至 1000 字的核對依據。")
+    calculated = calculated_hours_for_shift(shift)
     record = shift.reconciliation or AttendanceReconciliation(shift=shift)
     before = None if record.id is None else {
         "calculated_hours": str(record.calculated_hours) if record.calculated_hours is not None else None,
         "payable_hours": str(record.payable_hours),
         "note": record.note,
     }
-    record.calculated_hours = calculated_hours_for_shift(shift)
+    record.calculated_hours = calculated
+    record.needs_review = False
     record.payable_hours = payable_hours.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
     record.note = note
     record.reviewed_by = actor_user_id
@@ -804,8 +985,10 @@ def attendance_annotations(shifts: Iterable[Shift], *, profile_id: int | None = 
     tz = ZoneInfo(current_app.config["APP_TIMEZONE"])
     events = db.session.scalars(
         db.select(AttendanceEvent)
+        .join(Shift, AttendanceEvent.shift_id == Shift.id)
         .where(
             AttendanceEvent.shift_id.in_(shift_ids),
+            AttendanceEvent.staff_id == Shift.staff_id,
             AttendanceEvent.status != AttendanceStatus.DUPLICATE,
         )
         .order_by(AttendanceEvent.occurred_at)
@@ -816,11 +999,13 @@ def attendance_annotations(shifts: Iterable[Shift], *, profile_id: int | None = 
     for (shift_id, direction), event in latest.items():
         if direction == AttendanceDirection.UNKNOWN:
             label = "打卡待確認"
+        elif event.punch_step == PunchStep.WORK_LOG:
+            label = f"下班待完成 {_aware(event.effective_time).astimezone(tz):%H:%M}"
         else:
-            label = f"{'上班' if direction == AttendanceDirection.IN else '下班'}已打卡 {_aware(event.occurred_at).astimezone(tz):%H:%M}"
+            label = f"{'上班' if direction == AttendanceDirection.IN else '下班'}已打卡 {_aware(event.effective_time).astimezone(tz):%H:%M}"
         style = (
             "danger" if event.status == AttendanceStatus.REJECTED
-            else "warning" if event.status in {
+            else "warning" if event.punch_step == PunchStep.WORK_LOG or event.status in {
                 AttendanceStatus.LATE_REASON_REQUIRED,
                 AttendanceStatus.LATE_PENDING_REVIEW,
                 AttendanceStatus.MISSING_CLOCK_IN,
@@ -836,7 +1021,7 @@ def attendance_annotations(shifts: Iterable[Shift], *, profile_id: int | None = 
             "eventId": event.id,
             "url": "/student/attendance" if profile_id is not None else f"/admin/attendance?date={event.shift.shift_date}",
         })
-    event_ids = [event.id for event in events]
+    event_ids = [event.id for event in events if event.status != AttendanceStatus.REJECTED]
     adjustments = db.session.scalars(
         db.select(AttendanceAdjustment)
         .where(AttendanceAdjustment.event_id.in_(event_ids))
@@ -863,10 +1048,11 @@ def event_json(event: AttendanceEvent) -> dict:
         "direction": event.direction.value,
         "status": event.status.value,
         "occurred_at": _aware(event.occurred_at).isoformat(),
+        "punch_step": event.punch_step.value if event.punch_step else None,
         "late_minutes": event.late_minutes,
         "requires_reason": event.status in {AttendanceStatus.LATE_REASON_REQUIRED, AttendanceStatus.MISSING_CLOCK_IN, AttendanceStatus.RETURNED},
         "requires_arrival_time": event.status == AttendanceStatus.MISSING_CLOCK_IN or (event.status == AttendanceStatus.RETURNED and event.direction == AttendanceDirection.OUT),
-        "location": event.device.location.name,
+        "location": event.location.name,
         "shift": (
             f"{event.shift.shift_type.start_time:%H:%M}–{event.shift.shift_type.end_time:%H:%M}"
             if event.shift else None

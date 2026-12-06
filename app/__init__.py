@@ -61,11 +61,13 @@ def create_app(config_object=Config):
     from .admin import bp as admin_bp
     from .auth import bp as auth_bp
     from .student import bp as student_bp
+    from .duty import bp as duty_bp
     from .attendance_api import bp as attendance_api_bp
 
     app.register_blueprint(auth_bp)
     app.register_blueprint(admin_bp)
     app.register_blueprint(student_bp)
+    app.register_blueprint(duty_bp)
     app.register_blueprint(attendance_api_bp)
 
     from .seed import register_commands
@@ -98,7 +100,11 @@ def create_app(config_object=Config):
 
     @app.before_request
     def refresh_notifications_on_page_request():
-        if current_user.is_authenticated and request.method == "GET" and request.blueprint in {"admin", "student"}:
+        role = {
+            "admin.dashboard": Role.ADMIN, "admin.notifications_page": Role.ADMIN,
+            "student.dashboard": Role.STUDENT, "student.notifications_page": Role.STUDENT,
+        }.get(request.endpoint)
+        if role is not None and request.method == "GET" and current_user.is_authenticated and current_user.role == role:
             from .services.notifications import refresh_notifications_for_user
 
             refresh_notifications_for_user(current_user)
@@ -144,6 +150,8 @@ def create_app(config_object=Config):
             return redirect(url_for("auth.login"))
         if current_user.role == Role.ADMIN:
             return redirect(url_for("admin.dashboard"))
+        if current_user.role == Role.DUTY_STAFF:
+            return redirect(url_for("duty.dashboard"))
         return redirect(url_for("student.dashboard"))
 
     @app.get("/healthz")

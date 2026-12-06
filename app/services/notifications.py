@@ -3,7 +3,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from flask import current_app, url_for
+from flask import current_app, has_request_context, url_for
+from sqlalchemy import or_
 from sqlalchemy.orm import joinedload
 
 from ..extensions import db
@@ -38,6 +39,7 @@ MANAGED_CATEGORIES = {
     "SWAP_REVIEW",
     "SWAP_RESPONSE",
     "ATTENDANCE_DEVICE",
+    "WORK_LOG_REVIEW",
 }
 SEVERITY_ORDER = {"DANGER": 0, "WARNING": 1, "INFO": 2, "SUCCESS": 3}
 
@@ -52,6 +54,21 @@ class NotificationSpec:
     message_zh: str
     message_en: str
     target_url: str
+
+
+def _target_url(endpoint: str, fragment: str = "") -> str:
+    """Build notification links during requests and background refreshes."""
+    if has_request_context():
+        return url_for(endpoint) + fragment
+    fallback = {
+        "admin.attendance_settings": "/admin/settings/attendance",
+        "admin.documents_page": "/admin/documents",
+        "admin.staff": "/admin/staff",
+        "admin.requests_page": "/admin/requests",
+        "student.profile": "/student/profile",
+        "student.requests_page": "/student/requests",
+    }
+    return fallback[endpoint] + fragment
 
 
 def _document_label(document_type: DocumentType) -> tuple[str, str]:
@@ -122,6 +139,7 @@ def _sync_specs(
 def sync_admin_notifications() -> None:
     specs: list[NotificationSpec] = []
     from .health import offline_attendance_devices
+    from ..models import WorkLog, WorkLogStatus
     for device in offline_attendance_devices():
         specs.append(NotificationSpec(
             key=f"ADMIN:ATTENDANCE_DEVICE:OFFLINE:{device.id}", category="ATTENDANCE_DEVICE",
@@ -129,7 +147,7 @@ def sync_admin_notifications() -> None:
             title_en=f"Attendance device offline: {device.name}",
             message_zh=f"最後連線：{format_local_datetime(device.last_seen_at or device.enrolled_at, '%Y-%m-%d %H:%M:%S')}。請檢查終端、網路與同步程式。",
             message_en="Check the terminal, network and synchronization service.",
-            target_url=url_for("admin.attendance_settings") + "#devices",
+            target_url=_target_url("admin.attendance_settings", "#devices"),
         ))
     changed_devices = db.session.scalars(
         db.select(AttendanceDevice).where(AttendanceDevice.identity_changed_at.is_not(None))
@@ -141,7 +159,7 @@ def sync_admin_notifications() -> None:
             title_en=f"Attendance device identity changed: {device.name}",
             message_zh="請確認電腦名稱與實體網路卡 MAC 是否為預期變更。",
             message_en="Confirm the computer name and physical adapter MAC change.",
-            target_url=url_for("admin.attendance_settings") + "#devices",
+            target_url=_target_url("admin.attendance_settings", "#devices"),
         ))
     pending_documents = db.session.scalars(
         db.select(StaffDocument)
@@ -161,7 +179,7 @@ def sync_admin_notifications() -> None:
                 title_en=f"{profile.name}'s {label_en} awaits review",
                 message_zh="請核對所有影像、證號與有效日期後再核准。",
                 message_en="Verify all images, identification fields and validity dates before approval.",
-                target_url=url_for("admin.documents_page"),
+                target_url=_target_url("admin.documents_page"),
             )
         )
 
@@ -189,7 +207,7 @@ def sync_admin_notifications() -> None:
                     title_en=f"{profile.name}'s {label_en.lower()} requires attention",
                     message_zh=f"截止日：{expiry.isoformat()}。更新並核准新證件後才會完成此待辦。",
                     message_en=f"Expiry: {expiry.isoformat()}. This completes after an updated document is approved.",
-                    target_url=url_for("admin.staff"),
+                    target_url=_target_url("admin.staff"),
                 )
             )
 
@@ -209,7 +227,7 @@ def sync_admin_notifications() -> None:
                 title_en=f"Leave request from {item.staff.name} awaits review",
                 message_zh=f"排班日期：{item.shift.shift_date.isoformat()}。",
                 message_en=f"Shift date: {item.shift.shift_date.isoformat()}.",
-                target_url=f"{url_for('admin.requests_page')}#leaveReview",
+                target_url=_target_url("admin.requests_page", "#leaveReview"),
             )
         )
 
@@ -229,7 +247,31 @@ def sync_admin_notifications() -> None:
                 title_en=f"Swap request from {item.requester.name} awaits review",
                 message_zh=f"原排班日期：{item.requester_shift.shift_date.isoformat()}。",
                 message_en=f"Original shift date: {item.requester_shift.shift_date.isoformat()}.",
-                target_url=f"{url_for('admin.requests_page')}#swapReview",
+                target_url=_target_url("admin.requests_page", "#swapReview"),
+            )
+        )
+    pending_logs = db.session.scalars(
+        db.select(WorkLog)
+        .options(joinedload(WorkLog.author))
+        .where(WorkLog.status.in_([
+            WorkLogStatus.SUBMITTED,
+            WorkLogStatus.IN_REVIEW,
+            WorkLogStatus.NEEDS_REVISION,
+        ]))
+        .order_by(WorkLog.submitted_at, WorkLog.id)
+    ).all()
+    for item in pending_logs:
+        author = item.author.staff_profile.name if item.author.staff_profile else (item.author.display_name or item.author.username)
+        specs.append(
+            NotificationSpec(
+                key=f"ADMIN:WORK_LOG_REVIEW:{item.id}",
+                category="WORK_LOG_REVIEW",
+                severity="WARNING",
+                title_zh=f"{author}的工作日誌等待審核",
+                title_en=f"Work log from {author} awaits review",
+                message_zh=f"日期：{item.work_date.isoformat()}，請完成審核。",
+                message_en=f"Date: {item.work_date.isoformat()}. Please complete the review.",
+                target_url="/admin/work-logs",
             )
         )
     _sync_specs(specs, role=Role.ADMIN)
@@ -250,7 +292,7 @@ def sync_student_notifications(user: User) -> None:
                     title_en=f"Your {label_en} is required",
                     message_zh="請先上傳完整文件；上傳完成後即可使用系統，不必等待管理員審核。",
                     message_en="Upload the complete document to continue; administrator approval is not required for access.",
-                    target_url=f"{url_for('student.profile')}#documentUploadSection",
+                    target_url=_target_url("student.profile", "#documentUploadSection"),
                 )
             )
         rejected = db.session.scalars(
@@ -272,7 +314,7 @@ def sync_student_notifications(user: User) -> None:
                     title_en=f"Your {label_en} was returned for correction",
                     message_zh=group["primary"].rejection_reason or "請依管理員說明修正後重新送審。",
                     message_en="Correct the submitted document according to the administrator's reason and resubmit it.",
-                    target_url=f"{url_for('student.profile')}#documentReviewSection",
+                    target_url=_target_url("student.profile", "#documentReviewSection"),
                 )
             )
 
@@ -293,7 +335,7 @@ def sync_student_notifications(user: User) -> None:
                     title_en=f"Your {label_en.lower()} requires attention",
                     message_zh=f"截止日：{expiry.isoformat()}。請上傳更新文件並完成管理員審核。",
                     message_en=f"Expiry: {expiry.isoformat()}. Upload an update and complete administrator review.",
-                    target_url=f"{url_for('student.profile')}#documentReviewSection",
+                    target_url=_target_url("student.profile", "#documentReviewSection"),
                 )
             )
 
@@ -317,7 +359,7 @@ def sync_student_notifications(user: User) -> None:
                     title_en=f"Swap invitation from {item.requester.name}",
                     message_zh=f"原排班日期：{item.requester_shift.shift_date.isoformat()}，請接受或拒絕。",
                     message_en=f"Original shift date: {item.requester_shift.shift_date.isoformat()}. Accept or reject the invitation.",
-                    target_url=url_for("student.requests_page"),
+                    target_url=_target_url("student.requests_page"),
                 )
             )
     _sync_specs(specs, user_id=user.id)
@@ -327,7 +369,25 @@ def refresh_notifications_for_user(user: User) -> bool:
     try:
         if user.role == Role.ADMIN:
             sync_admin_notifications()
-        else:
+            # Refresh old mention text without reopening acknowledged notifications.
+            from ..models import WorkLog
+            mentions = db.session.scalars(db.select(Notification).where(
+                Notification.recipient_user_id == user.id,
+                Notification.category == "WORK_LOG_MENTION",
+                Notification.message_zh.like("日誌 #%"),
+            )).all()
+            for mention in mentions:
+                parts = mention.notification_key.split(":")
+                log = db.session.get(WorkLog, int(parts[1])) if len(parts) == 3 and parts[1].isdigit() else None
+                if log is None:
+                    continue
+                name = (log.author.staff_profile.name if log.author.staff_profile else None) or log.author.display_name or log.author.username
+                body = mention.message_zh.partition("提及內容：")[2]
+                mention.message_zh = f"您在 {log.work_date:%Y年%m月%d日} {name} 的工作日誌中被提及：{body}"
+                mention.message_en = f"You were mentioned in {name}'s work log dated {log.work_date.isoformat()}: {body}"
+            if mentions:
+                db.session.commit()
+        elif user.role == Role.STUDENT:
             sync_student_notifications(user)
         return True
     except Exception:
@@ -339,7 +399,10 @@ def refresh_notifications_for_user(user: User) -> bool:
 def notifications_for_user(user: User) -> tuple[list[Notification], list[Notification]]:
     statement = db.select(Notification)
     if user.role == Role.ADMIN:
-        statement = statement.where(Notification.recipient_role == Role.ADMIN)
+        statement = statement.where(or_(
+            Notification.recipient_role == Role.ADMIN,
+            Notification.recipient_user_id == user.id,
+        ))
     else:
         statement = statement.where(Notification.recipient_user_id == user.id)
     items = db.session.scalars(
@@ -356,7 +419,10 @@ def notification_page_for_user(user: User, *, page: int, per_page: int = 30):
     open_items = notifications_for_user(user)[0]
     statement = db.select(Notification).where(Notification.status == NotificationStatus.COMPLETED)
     if user.role == Role.ADMIN:
-        statement = statement.where(Notification.recipient_role == Role.ADMIN)
+        statement = statement.where(or_(
+            Notification.recipient_role == Role.ADMIN,
+            Notification.recipient_user_id == user.id,
+        ))
     else:
         statement = statement.where(Notification.recipient_user_id == user.id)
     pagination = db.paginate(
@@ -373,7 +439,10 @@ def open_notification_count(user: User) -> int:
         Notification.status == NotificationStatus.OPEN
     )
     if user.role == Role.ADMIN:
-        statement = statement.where(Notification.recipient_role == Role.ADMIN)
+        statement = statement.where(or_(
+            Notification.recipient_role == Role.ADMIN,
+            Notification.recipient_user_id == user.id,
+        ))
     else:
         statement = statement.where(Notification.recipient_user_id == user.id)
     return db.session.scalar(statement) or 0

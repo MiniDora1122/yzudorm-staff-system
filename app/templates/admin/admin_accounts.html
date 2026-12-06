@@ -1,12 +1,12 @@
 <!-- Copyright (c) 2026 Tay Yang Long. All Rights Reserved. Designed & Developed by Tay Yang Long. -->
 {% extends "base.html" %}
-{% block title %}管理員帳號 Admin Accounts｜宿舍工讀生系統{% endblock %}
+{% block title %}管理員名冊 Administrator Roster｜宿舍工讀生系統{% endblock %}
 {% block content %}
 <div class="d-flex flex-wrap justify-content-between align-items-end gap-3 mb-4">
   <div class="page-heading">
     <span class="eyebrow">ADMIN ACCOUNTS</span>
-    <h1 class="h2 fw-bold mt-2 mb-1" data-en="Admin accounts">管理員帳號</h1>
-    <p class="text-secondary mb-0" data-en="Only administrators can view this page and create or reset administrator accounts.">本頁僅限管理員查看，可建立或重設其他管理員帳號。</p>
+    <h1 class="h2 fw-bold mt-2 mb-1" data-en="Admin accounts">管理員名冊 <small class="bilingual-english">Administrator roster</small></h1>
+    <p class="text-secondary mb-0" data-en="Only administrators can view this page and create or reset administrator accounts.">本頁僅限管理員查看，可建立或重設其他管理員帳號。<span class="visually-hidden">管理員帳號 Admin accounts</span></p>
   </div>
   <div class="d-flex flex-wrap gap-2"><div class="btn-group"><a class="btn btn-{{ 'primary' if account_status == 'active' else 'outline-primary' }}" href="{{ url_for('admin.admin_accounts', status='active') }}">有效 Active</a><a class="btn btn-{{ 'primary' if account_status == 'archived' else 'outline-primary' }}" href="{{ url_for('admin.admin_accounts', status='archived') }}">已封存 Archived</a></div>{% if account_status == 'active' %}<button class="btn btn-primary" type="button" data-bs-toggle="modal" data-bs-target="#createAdminModal" data-en="Add administrator"><i class="bi bi-person-badge me-2"></i>新增管理員</button>{% endif %}</div>
 </div>
@@ -21,6 +21,7 @@
           <td class="ps-4"><strong>{{ administrator.display_name or administrator.username }}</strong><div class="small text-secondary">{{ administrator.username }}</div></td>
           <td>
             <span class="badge text-bg-{{ 'success' if administrator.is_active else 'secondary' }}" data-en="{{ 'Active' if administrator.is_active else 'Disabled' }}">{{ '啟用' if administrator.is_active else '停用' }}</span>
+            {% if administrator.login_locked_until %}<span class="badge text-bg-danger" data-en="Login temporarily locked">暫時禁止登入</span>{% endif %}
             {% if administrator.must_change_password %}<span class="badge text-bg-warning" data-en="Password change required">等待修改臨時密碼</span>{% endif %}
           </td>
           <td>{{ administrator.last_login_at.strftime('%Y-%m-%d %H:%M') if administrator.last_login_at else '—' }}</td>
@@ -32,6 +33,7 @@
             {% else %}
               <div class="d-flex flex-wrap gap-2">
                 <button class="btn btn-sm btn-outline-primary" type="button" data-bs-toggle="modal" data-bs-target="#resetAdminPassword{{ administrator.id }}" data-en="Reset password"><i class="bi bi-key me-1"></i>重設密碼</button>
+                <form method="post" action="{{ url_for('admin.unlock_account_login', user_id=administrator.id) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="btn btn-sm btn-outline-warning" type="submit" data-confirm-action="確定解除此帳號的暫時登入鎖定？" data-en="Unlock login">解除登入鎖定</button></form>
                 <form method="post" action="{{ url_for('admin.delete_administrator', user_id=administrator.id) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="btn btn-sm btn-outline-danger" type="submit" data-confirm-action="確定刪除此管理員帳號？帳號將立即無法登入，但歷史稽核仍會保留。" data-en="Delete administrator"><i class="bi bi-trash3 me-1"></i>刪除</button></form>
               </div>
             {% endif %}

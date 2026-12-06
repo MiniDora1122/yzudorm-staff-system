@@ -202,6 +202,21 @@ Client ──HTTPS──> XAMPP Apache ──loopback──> Waitress ──> Fl
 - [Private Git 安全更新與失敗復原](deployment/GIT_UPDATE_GUIDE.md)
 - [HTTP 搬移與 seed 復原](deployment/HTTP_MIGRATION_AND_SEED_RECOVERY_ZH_TW.md)
 
+## 昨日日誌寄送
+
+管理員從「工作日誌審核 → 昨日日誌寄送」進入，可維護模板、寄件信箱、收件人和群組，再選擇 To、Cc 或 Bcc。Email 的 HTML 內文表格固定使用班別、填寫人、工作內容三欄。日期與筆數列在表格上方。
+
+手動預覽可按「複製內文並開啟 Outlook」。Outlook 會預填主旨、To 及 Cc。請貼上日報表格、確認寄件帳號，並依預覽補填 Bcc 後自行寄出。這個操作使用目前登入 Outlook 的信箱，不需要設定應用程式代寄授權。
+
+1. 執行資料庫 migration 後，從正式 HTTPS 網址開啟「寄件信箱管理」。請元智資服處在 Microsoft Entra 註冊單一租戶的 Web 應用程式，登記頁面顯示的完整 Web 回呼網址，允許 Microsoft Graph 的委派權限 `User.Read`、`Mail.Send`，並允許登入時請求 `offline_access`。 [Microsoft Graph 委派授權文件](https://learn.microsoft.com/zh-tw/graph/auth-v2-user)
+2. 在同一頁的「設定 Microsoft 應用程式」填入租戶 ID、應用程式 ID、應用程式密鑰值並儲存。這是全系統共用的一次性設定。更換租戶或應用程式 ID 時，各信箱須重新登入，輪換同一應用程式的密鑰可沿用既有授權。舊版的環境變數仍可讀取，網頁儲存後以網頁設定為準。
+3. 在「新增寄件信箱」直接輸入元智 `@saturn.yzu.edu.tw` 的主要郵件地址。儲存並按「使用 Microsoft 登入」，同意代寄權限。回到管理頁顯示「已連結」後，即可在同一頁寄出只含範例文字的測試信。
+4. 確認名單後可啟用每日排程，並選擇管理員審核或直接寄送。系統依伺服器維護排程的檢查間隔執行，需要維護排程保持啟用。當天可在服務恢復後執行錯過的時間；跨日後舊批次僅可查閱。補登可於當天用「尚未寄給本次所有收件人」建立補充批次。
+
+「已交由 Outlook 處理」代表 Graph 已接受寄送要求。若結果待確認，先核對 Outlook 寄件備份，再於批次頁確認結果。
+
+登入授權的更新權杖和網頁設定的應用程式密鑰均以伺服器 `SECRET_KEY` 衍生的金鑰加密。若輪換 `SECRET_KEY`，需重新儲存應用程式密鑰並重新連結信箱。若撤銷 Microsoft 授權或校方要求再次登入，從寄件信箱管理重新連結即可。
+
 ## 安全與隱私
 
 - 密碼使用 Argon2 雜湊，不儲存或記錄明文密碼。
@@ -230,7 +245,10 @@ Client ──HTTPS──> XAMPP Apache ──loopback──> Waitress ──> Fl
 
 ```powershell
 python -m flask --app wsgi.py backup-run --actor-user-id 1
+python -m flask --app wsgi.py backup-drill --actor-user-id 1
 ```
+
+啟用自動備份後，系統每 30 天以最近成功的備份執行一次隔離復原演練。失敗後隔天重試。亦可透過「系統維運」或上述指令立即執行。演練在暫存副本上驗證 migration、登入、報表及解密，並停用背景排程。
 
 正式環境應將 `AUTOMATIC_BACKUP_DIR` 設於另一顆受保護磁碟或外部備份系統。同一硬碟內的副本只能處理誤刪，無法防範磁碟故障、勒索軟體或整機遺失。
 

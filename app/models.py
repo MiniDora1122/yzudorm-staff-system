@@ -25,6 +25,12 @@ def utc_now() -> datetime:
 class Role(str, Enum):
     ADMIN = "ADMIN"
     STUDENT = "STUDENT"
+    DUTY_STAFF = "DUTY_STAFF"
+
+
+class StaffType(str, Enum):
+    STUDENT = "STUDENT"
+    DUTY_STAFF = "DUTY_STAFF"
 
 
 class ShiftStatus(str, Enum):
@@ -117,6 +123,12 @@ class AttendanceDirection(str, Enum):
     UNKNOWN = "UNKNOWN"
 
 
+class PunchStep(str, Enum):
+    DIRECTION = "DIRECTION"
+    WORK_LOG = "WORK_LOG"
+    COMPLETE = "COMPLETE"
+
+
 class AttendanceStatus(str, Enum):
     NORMAL = "NORMAL"
     LATE_REASON_REQUIRED = "LATE_REASON_REQUIRED"
@@ -147,6 +159,8 @@ class User(UserMixin, db.Model):
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     session_version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
     must_change_password: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    failed_login_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    login_locked_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
@@ -187,7 +201,11 @@ class StaffProfile(db.Model):
     id: Mapped[int] = mapped_column(primary_key=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), unique=True, nullable=False)
     name: Mapped[str] = mapped_column(String(100), nullable=False)
-    student_number: Mapped[str] = mapped_column(String(30), unique=True, nullable=False)
+    staff_type: Mapped[StaffType] = mapped_column(
+        SqlEnum(StaffType, native_enum=False), default=StaffType.STUDENT, nullable=False, index=True
+    )
+    student_number: Mapped[str | None] = mapped_column(String(30), unique=True)
+    employee_number: Mapped[str | None] = mapped_column(String(30), unique=True)
     phone: Mapped[str | None] = mapped_column(String(30))
     email: Mapped[str | None] = mapped_column(String(255))
     nationality: Mapped[str] = mapped_column(String(80), default="台灣", nullable=False)
@@ -295,6 +313,7 @@ class ShiftType(db.Model):
     default_hours: Mapped[Decimal] = mapped_column(Numeric(4, 2), nullable=False)
     display_order: Mapped[int] = mapped_column(default=0, nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    is_one_off: Mapped[bool] = mapped_column(Boolean, default=False, server_default=db.false(), nullable=False)
 
     work_location: Mapped[WorkLocation] = relationship(back_populates="shift_types")
     shifts: Mapped[list[Shift]] = relationship(back_populates="shift_type")
@@ -571,6 +590,156 @@ class Notification(db.Model):
     )
 
     recipient_user: Mapped[User | None] = relationship(foreign_keys=[recipient_user_id])
+
+
+class WorkLogStatus(str, Enum):
+    DRAFT = "DRAFT"
+    SUBMITTED = "SUBMITTED"
+    IN_REVIEW = "IN_REVIEW"
+    NEEDS_REVISION = "NEEDS_REVISION"
+    APPROVED = "APPROVED"
+    VOIDED = "VOIDED"
+    CLOSED = "CLOSED"
+
+
+class WorkLogType(str, Enum):
+    STUDENT_SHIFT = "STUDENT_SHIFT"
+    DUTY = "DUTY"
+    INCIDENT = "INCIDENT"
+
+
+class WorkLog(db.Model):
+    __tablename__ = "work_logs"
+    __table_args__ = (
+        Index("ix_work_logs_author_date", "author_user_id", "work_date"),
+        Index("ix_work_logs_status_date", "status", "work_date"),
+        Index("uq_work_logs_clock_in", "clock_in_event_id", unique=True),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    author_user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False, index=True)
+    work_date: Mapped[date] = mapped_column(Date, nullable=False, index=True)
+    location: Mapped[str | None] = mapped_column(String(120))
+    duty_shift: Mapped[str | None] = mapped_column(String(20))
+    log_type: Mapped[WorkLogType] = mapped_column(SqlEnum(WorkLogType, native_enum=False), nullable=False)
+    shift_id: Mapped[int | None] = mapped_column(ForeignKey("shifts.id"), index=True)
+    attendance_event_id: Mapped[int | None] = mapped_column(ForeignKey("attendance_events.id"), index=True)
+    clock_in_event_id: Mapped[int | None] = mapped_column(ForeignKey("attendance_events.id", name="fk_work_logs_clock_in"))
+    title: Mapped[str] = mapped_column(String(160), nullable=False)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    concise_content: Mapped[str | None] = mapped_column(Text)
+    status: Mapped[WorkLogStatus] = mapped_column(
+        SqlEnum(WorkLogStatus, native_enum=False), default=WorkLogStatus.DRAFT, nullable=False, index=True
+    )
+    needs_follow_up: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    follow_up_due_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    reviewed_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    review_note: Mapped[str | None] = mapped_column(String(1000))
+    deleted_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    delete_reason: Mapped[str | None] = mapped_column(String(500))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+    submitted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False)
+
+    author: Mapped[User] = relationship(foreign_keys=[author_user_id])
+    shift: Mapped[Shift | None] = relationship(foreign_keys=[shift_id])
+    attendance_event: Mapped[AttendanceEvent | None] = relationship(foreign_keys=[attendance_event_id])
+    clock_in_event: Mapped[AttendanceEvent | None] = relationship(foreign_keys=[clock_in_event_id])
+    reviewer: Mapped[User | None] = relationship(foreign_keys=[reviewed_by])
+    deleter: Mapped[User | None] = relationship(foreign_keys=[deleted_by])
+    comments: Mapped[list[WorkLogComment]] = relationship(back_populates="work_log", cascade="all, delete-orphan", order_by="WorkLogComment.created_at")
+    revisions: Mapped[list[WorkLogRevision]] = relationship(back_populates="work_log", cascade="all, delete-orphan", order_by="WorkLogRevision.version")
+
+
+class WorkLogMailOption(db.Model):
+    __tablename__ = "work_log_mail_options"
+    __table_args__ = (UniqueConstraint("kind", "name", name="uq_work_log_mail_option_name"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    kind: Mapped[str] = mapped_column(String(12))
+    name: Mapped[str] = mapped_column(String(120))
+    active: Mapped[bool] = mapped_column(default=True)
+    data: Mapped[dict] = mapped_column(db.JSON)
+
+
+class WorkLogMailMicrosoftSettings(db.Model):
+    __tablename__ = "work_log_mail_microsoft_settings"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[str] = mapped_column(String(36))
+    client_id: Mapped[str] = mapped_column(String(36))
+    redirect_uri: Mapped[str] = mapped_column(String(512))
+    encrypted_secret: Mapped[str] = mapped_column(Text)
+
+
+class WorkLogMailAuthorization(db.Model):
+    __tablename__ = "work_log_mail_authorizations"
+
+    sender_id: Mapped[int] = mapped_column(ForeignKey("work_log_mail_options.id", ondelete="CASCADE"), primary_key=True)
+    email: Mapped[str] = mapped_column(String(254))
+    encrypted_token: Mapped[str] = mapped_column(Text)
+
+
+class WorkLogMailSchedule(db.Model):
+    __tablename__ = "work_log_mail_schedule"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    enabled: Mapped[bool] = mapped_column(default=False)
+    needs_approval: Mapped[bool] = mapped_column(default=True)
+    send_time: Mapped[time] = mapped_column(Time)
+    plan: Mapped[dict] = mapped_column(db.JSON)
+
+
+class WorkLogMailBatch(db.Model):
+    __tablename__ = "work_log_mail_batches"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    work_date: Mapped[date] = mapped_column(Date, index=True)
+    scheduled_date: Mapped[date | None] = mapped_column(Date, unique=True)
+    delivery_key: Mapped[str | None] = mapped_column(String(64), unique=True)
+    status: Mapped[str] = mapped_column(String(16), index=True)
+    revision: Mapped[int] = mapped_column(default=1)
+    plan: Mapped[dict] = mapped_column(db.JSON)
+    snapshot: Mapped[dict] = mapped_column(db.JSON)
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    approved_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    attempted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    accepted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    result: Mapped[str | None] = mapped_column(String(255))
+
+
+class WorkLogComment(db.Model):
+    __tablename__ = "work_log_comments"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    work_log_id: Mapped[int] = mapped_column(ForeignKey("work_logs.id"), nullable=False, index=True)
+    author_user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False)
+    body: Mapped[str] = mapped_column(String(2000), nullable=False)
+    internal: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+    work_log: Mapped[WorkLog] = relationship(back_populates="comments")
+    author: Mapped[User] = relationship(foreign_keys=[author_user_id])
+
+
+class WorkLogRevision(db.Model):
+    __tablename__ = "work_log_revisions"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    work_log_id: Mapped[int] = mapped_column(ForeignKey("work_logs.id"), nullable=False, index=True)
+    version: Mapped[int] = mapped_column(Integer, nullable=False)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    concise_content: Mapped[str | None] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String(40), nullable=False)
+    changed_by: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False)
+    reason: Mapped[str | None] = mapped_column(String(500))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+    work_log: Mapped[WorkLog] = relationship(back_populates="revisions")
+    changer: Mapped[User] = relationship(foreign_keys=[changed_by])
 
 
 class StaffDocument(db.Model):
@@ -857,6 +1026,7 @@ class AttendanceDevice(db.Model):
     identity_changed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     last_ip: Mapped[str | None] = mapped_column(String(45))
+    queue_status: Mapped[dict | None] = mapped_column(db.JSON)
     offline_alert_enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     offline_threshold_minutes: Mapped[int] = mapped_column(Integer, default=15, nullable=False)
     offline_monitor_weekdays: Mapped[str] = mapped_column(String(20), default="0,1,2,3,4,5,6", nullable=False)
@@ -932,7 +1102,7 @@ class AttendanceEvent(db.Model):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     event_uuid: Mapped[str] = mapped_column(String(36), unique=True, nullable=False, index=True)
-    device_id: Mapped[int] = mapped_column(ForeignKey("attendance_devices.id"), nullable=False)
+    device_id: Mapped[int | None] = mapped_column(ForeignKey("attendance_devices.id"))
     staff_id: Mapped[int | None] = mapped_column(ForeignKey("staff_profiles.id"), index=True)
     card_id: Mapped[int | None] = mapped_column(ForeignKey("staff_cards.id"))
     shift_id: Mapped[int | None] = mapped_column(ForeignKey("shifts.id"), index=True)
@@ -943,7 +1113,10 @@ class AttendanceEvent(db.Model):
     received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
     source_ip: Mapped[str | None] = mapped_column(String(45))
     offline_synced: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
-    device_sequence: Mapped[int] = mapped_column(Integer, nullable=False)
+    device_sequence: Mapped[int | None] = mapped_column(Integer)
+    punch_step: Mapped[PunchStep | None] = mapped_column(SqlEnum(PunchStep, native_enum=False))
+    resume_event_uuid: Mapped[str | None] = mapped_column(String(36))
+    corrected_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     late_minutes: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     reason_category: Mapped[str | None] = mapped_column(String(80))
     reason_text: Mapped[str | None] = mapped_column(String(1000))
@@ -952,7 +1125,7 @@ class AttendanceEvent(db.Model):
     reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     review_note: Mapped[str | None] = mapped_column(String(1000))
 
-    device: Mapped[AttendanceDevice] = relationship()
+    device: Mapped[AttendanceDevice | None] = relationship()
     staff: Mapped[StaffProfile | None] = relationship()
     card: Mapped[StaffCard | None] = relationship()
     shift: Mapped[Shift | None] = relationship()
@@ -960,6 +1133,14 @@ class AttendanceEvent(db.Model):
     review_history: Mapped[list[AttendanceReviewHistory]] = relationship(
         back_populates="event", cascade="all, delete-orphan", order_by="AttendanceReviewHistory.created_at"
     )
+
+    @property
+    def effective_time(self) -> datetime:
+        return self.corrected_at or self.occurred_at
+
+    @property
+    def location(self) -> WorkLocation:
+        return self.device.location if self.device else self.shift.shift_type.work_location
 
 
 class AttendanceReviewHistory(db.Model):
@@ -999,6 +1180,7 @@ class AttendanceReconciliation(db.Model):
     shift_id: Mapped[int] = mapped_column(ForeignKey("shifts.id"), unique=True, nullable=False, index=True)
     calculated_hours: Mapped[Decimal | None] = mapped_column(Numeric(5, 2))
     payable_hours: Mapped[Decimal] = mapped_column(Numeric(5, 2), nullable=False)
+    needs_review: Mapped[bool] = mapped_column(Boolean, default=False, server_default=db.false(), nullable=False)
     note: Mapped[str] = mapped_column(String(1000), nullable=False)
     reviewed_by: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False)
     reviewed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)

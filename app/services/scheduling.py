@@ -76,6 +76,11 @@ def validate_shift_assignment(
     from .periods import ensure_month_open
 
     ensure_month_open(shift_date)
+    if shift_type.is_one_off and db.session.scalar(db.select(Shift.id).where(
+        Shift.shift_type_id == shift_type.id,
+        Shift.id != (exclude_shift_id or 0),
+    ).limit(1)):
+        raise SchedulingConflict("ONE_OFF_SHIFT", "單次排班只供原工讀生此次出勤使用。")
     proposed_hours = shift_hours(shift_type)
     if proposed_hours <= 0 or proposed_hours > 8:
         raise SchedulingConflict(
@@ -317,6 +322,8 @@ def update_shift(
     publication_status: ShiftPublicationStatus | None = None,
     actor_id: int | None = None,
 ) -> Shift:
+    if shift.shift_type.is_one_off:
+        raise SchedulingConflict("ONE_OFF_SHIFT", "請透過出勤管理更正單次排班的打卡。")
     validate_shift_assignment(
         shift_date=shift_date,
         shift_type=shift_type,

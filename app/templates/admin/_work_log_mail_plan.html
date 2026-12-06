@@ -1,0 +1,37 @@
+{% macro plan_fields(options, plan, prefix) %}
+<div class="row g-3">
+  <div class="col-sm-6">
+    <label class="form-label" for="{{ prefix }}-sender">寄件信箱</label>
+    <select class="form-select" id="{{ prefix }}-sender" name="sender">
+      <option value="">請選擇</option>
+      {% for item in options if item.kind == 'sender' %}
+      <option value="{{ item.id }}"{% if item.id == plan.get('sender') %} selected{% endif %}>{{ item.name }}（{{ item.data.email }}）</option>
+      {% endfor %}
+    </select>
+  </div>
+  <div class="col-sm-6">
+    <label class="form-label" for="{{ prefix }}-template">Email 模板</label>
+    <select class="form-select" id="{{ prefix }}-template" name="template">
+      <option value="0">預設日報</option>
+      {% for item in options if item.kind == 'template' %}
+      <option value="{{ item.id }}"{% if item.id == plan.get('template') %} selected{% endif %}>{{ item.name }}</option>
+      {% endfor %}
+    </select>
+  </div>
+  {% for field, label in [('to', '收件人 To'), ('cc', '副本 Cc'), ('bcc', '密件副本 Bcc')] %}
+  <fieldset class="col-md-4">
+    <legend class="fs-6 fw-semibold">{{ label }}</legend>
+    <div class="border rounded p-2 overflow-auto" style="max-height: 12rem">
+      {% for item in options if item.kind in ['contact', 'group'] %}
+      <label class="form-check text-break">
+        <input class="form-check-input" type="checkbox" name="{{ field }}" value="{{ item.id }}"{% if item.id in plan.get(field, []) %} checked{% endif %}>
+        {{ item.name }}{% if item.kind == 'group' %}（群組）{% else %}（{{ item.data.email }}）{% endif %}
+      </label>
+      {% else %}
+      <span class="text-secondary">請先建立收件人。</span>
+      {% endfor %}
+    </div>
+  </fieldset>
+  {% endfor %}
+</div>
+{% endmacro %}

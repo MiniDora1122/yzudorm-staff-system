@@ -1,10 +1,14 @@
 # Copyright (c) 2026 Tay Yang Long. All Rights Reserved. Designed & Developed by Tay Yang Long.
 import importlib.util
+import socket
 import threading
 import urllib.error
 import urllib.request
+from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
+
+import pytest
 
 
 def load_terminal_module():
@@ -13,6 +17,109 @@ def load_terminal_module():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def test_queue_scrubs_old_credentials_and_continues_after_unreadable_row(monkeypatch, tmp_path):
+    import sqlite3
+
+    terminal = load_terminal_module()
+    monkeypatch.setattr(terminal, "APP_DIR", tmp_path)
+    monkeypatch.setattr(terminal, "DB_PATH", tmp_path / "queue.db")
+    monkeypatch.setattr(terminal, "dpapi", lambda data, **kwargs: data)
+    with sqlite3.connect(terminal.DB_PATH) as old:
+        old.execute("CREATE TABLE queue (sequence INTEGER PRIMARY KEY AUTOINCREMENT, event_id TEXT UNIQUE, payload BLOB NOT NULL, synced_at TEXT, response TEXT)")
+        old.execute("INSERT INTO queue(event_id,payload,synced_at) VALUES(?,?,datetime('now'))",
+                    ("legacy", b'{"password":"old-test-password"}'))
+        old.execute("INSERT INTO queue(event_id,payload) VALUES(?,?)", ("corrupt", b"invalid json"))
+    old.close()
+    queue = terminal.Queue()
+    try:
+        online = queue.reserve_online({"event_id": "online", "password": "synthetic"})
+        queue.synced(online["sequence"], {"status": "NORMAL"})
+        assert queue.db.execute("SELECT payload FROM queue WHERE synced_at IS NOT NULL").fetchall() == [(b"",), (b"",)]
+        card = queue.add_card("CARD0001")
+        assert [event for _, _, event in queue.pending()] == [card]
+        assert queue.counts() == {"pending": 1, "rejected": 0, "unreadable": 1}
+        assert queue.db.execute("SELECT payload FROM queue WHERE event_id='corrupt'").fetchone()[0] == b"invalid json"
+        queue.reject(card["sequence"], "CARD_NOT_REGISTERED")
+        assert queue.counts() == {"pending": 0, "rejected": 1, "unreadable": 1}
+    finally:
+        queue.db.close()
+
+
+@pytest.mark.parametrize(("reason", "message"), [
+    (socket.gaierror(), "DNS"),
+    (TimeoutError(), "連線逾時"),
+    (ConnectionRefusedError(), "拒絕連線"),
+])
+def test_terminal_registration_reports_connection_error(monkeypatch, reason, message):
+    terminal = load_terminal_module()
+
+    def fail(*_args, **_kwargs):
+        raise urllib.error.URLError(reason)
+
+    monkeypatch.setattr(urllib.request, "urlopen", fail)
+    with pytest.raises(RuntimeError, match=message):
+        terminal.unsigned_json("https://local.test", "/attendance-api/enroll", {})
+
+
+def test_terminal_registration_keeps_server_error_code(monkeypatch):
+    terminal = load_terminal_module()
+
+    def denied(*_args, **_kwargs):
+        body = b'{"error":{"code":"PACKAGE_REQUIRED","message":"Use the encrypted package"}}'
+        raise urllib.error.HTTPError("https://local.test", 410, "Gone", {}, BytesIO(body))
+
+    monkeypatch.setattr(urllib.request, "urlopen", denied)
+    with pytest.raises(terminal.ApiError, match="encrypted package") as error:
+        terminal.unsigned_json("https://local.test", "/attendance-api/enroll", {})
+    assert error.value.code == "PACKAGE_REQUIRED"
+
+
+def test_local_terminal_uses_direct_connection_and_reports_safe_origin(monkeypatch):
+    terminal = load_terminal_module()
+
+    def fail(*_args, **_kwargs):
+        raise urllib.error.URLError(PermissionError(10013, "private diagnostic details"))
+
+    handlers = []
+    monkeypatch.setattr(urllib.request, "OpenerDirector", lambda: SimpleNamespace(open=fail, add_handler=handlers.append))
+    with pytest.raises(RuntimeError, match=r"http://127\.0\.0\.1:5000，系統錯誤 10013") as error:
+        terminal.unsigned_json("http://127.0.0.1:5000/internal", "/attendance-api/activate", {})
+    assert "private diagnostic details" not in str(error.value)
+    assert "/internal" not in str(error.value)
+    assert [type(handler) for handler in handlers] == [
+        urllib.request.HTTPHandler, urllib.request.HTTPDefaultErrorHandler, urllib.request.HTTPErrorProcessor,
+    ]
+
+
+def test_invalid_account_and_network_denial_preserve_terminal_registration(monkeypatch, tmp_path):
+    terminal = load_terminal_module()
+    config_file = tmp_path / "device.json"
+    config_file.write_text("existing registration", encoding="utf-8")
+    monkeypatch.setattr(terminal, "CONFIG_PATH", config_file)
+    config = {"location": "Test office"}
+    monkeypatch.setattr(terminal, "load_config", lambda: config)
+    finished = []
+    monkeypatch.setattr(terminal, "Queue", lambda: SimpleNamespace(
+        add_card=lambda _uid: {"sequence": 2, "method": "CARD"},
+        reserve_online=lambda payload: payload | {"sequence": 1},
+        synced=lambda sequence, _response: finished.append(sequence),
+    ))
+    kiosk = terminal.Kiosk()
+
+    def rejected(_config, _path, payload):
+        if payload["method"] == "ACCOUNT":
+            raise terminal.ApiError("帳號或密碼錯誤", 401, "INVALID_ACCOUNT")
+        raise terminal.ApiError("網路不在允許範圍", 403, "DEVICE_NETWORK_DENIED")
+
+    monkeypatch.setattr(terminal, "signed_json", rejected)
+    with pytest.raises(terminal.ApiError, match="帳號或密碼錯誤"):
+        kiosk.punch_account("student", "wrong-password")
+    with pytest.raises(RuntimeError, match="刷卡已暫存"):
+        kiosk.punch_card("CARD001")
+    assert kiosk.config_data == config and config_file.exists()
+    assert finished == [1]
 
 
 def test_terminal_launcher_has_copyright_footer():

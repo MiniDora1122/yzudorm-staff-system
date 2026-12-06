@@ -1,0 +1,8 @@
+{% extends "base.html" %}
+{% block content %}
+<section class="card app-card p-4">
+  <a href="{{ url_for('admin.work_logs_page', log_id=log.id, _anchor='work-log-' ~ log.id) }}">返回此篇工作日誌 / Back to this work log</a>
+  <h1 class="h4 mt-3">日誌 #{{ log.id }} 歷程 <small>Work log history</small></h1>
+  {% include '_work_log_history.html' %}
+</section>
+{% endblock %}

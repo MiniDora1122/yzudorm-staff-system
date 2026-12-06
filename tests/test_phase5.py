@@ -115,3 +115,24 @@ def test_scheduled_tick_runs_once_policy_time_is_due(client, app):
     _scheduled_tick(app)
     with app.app_context():
         assert db.session.get(StaffDocument, document_id).status == DocumentStatus.DELETED
+def test_legacy_key_recovers_document_when_no_key_file_exists(tmp_path):
+    import base64
+    import hashlib
+
+    from cryptography.fernet import Fernet
+    from flask import Flask
+    from app.services.document_keys import ensure_document_encryption_key
+
+    app = Flask(__name__)
+    storage = tmp_path / "documents"
+    storage.mkdir()
+    app.config.update(SECRET_KEY="synthetic-legacy-key", DOCUMENT_STORAGE_DIR=str(storage),
+                      DOCUMENT_KEY_DIR=str(tmp_path / "keys"),
+                      DOCUMENT_KEY_BACKUP_DIR=str(tmp_path / "backup"))
+    old_key = base64.urlsafe_b64encode(hashlib.sha256(b"staff-document:synthetic-legacy-key").digest())
+    legacy_file = storage / "legacy.bin"
+    legacy_file.write_bytes(Fernet(old_key).encrypt(b"synthetic document"))
+    result = ensure_document_encryption_key(app)
+    assert result["legacy_migrated"]
+    for path in (result["primary"], result["backup"]):
+        assert Fernet(path.read_bytes().strip()).decrypt(legacy_file.read_bytes()) == b"synthetic document"

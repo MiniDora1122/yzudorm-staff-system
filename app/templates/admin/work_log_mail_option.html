@@ -1,0 +1,133 @@
+{% extends "base.html" %}
+{% block title %}{{ label }}管理｜宿舍工讀生系統{% endblock %}
+{% block content %}
+<div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+  <h1 class="h2 mb-0">{{ label }}管理</h1>
+  <a class="btn btn-outline-secondary" href="{{ url_for('admin.work_log_mail_page') }}">返回昨日日誌寄送</a>
+</div>
+{% if kind == 'sender' %}
+<section class="card app-card mb-3" id="microsoft-setup"><div class="card-body">
+  <details{% if not graph_configured or microsoft.redirect_uri != callback_url %} open{% endif %}>
+    <summary class="fw-semibold">1. 設定 Microsoft 應用程式（整個系統只需設定一次）
+      <span class="badge {{ 'text-bg-success' if graph_configured and microsoft.redirect_uri == callback_url else 'text-bg-warning' }}">{{ '已設定' if graph_configured and microsoft.redirect_uri == callback_url else '待設定' }}</span>
+    </summary>
+    <p class="mt-3">請元智資服處在 Microsoft Entra 註冊單一租戶的 Web 應用程式，加入下方的 Web 回呼網址，並允許 <code>User.Read</code>、<code>Mail.Send</code> 委派權限及 <code>offline_access</code>。取得資料後在此儲存。</p>
+    {% if microsoft.redirect_uri and microsoft.redirect_uri != callback_url %}
+    <p class="text-warning-emphasis">目前開啟的網址與已儲存的回呼網址不同。請從原網址登入系統，或請資服處登記下方網址後更新設定。</p>
+    {% endif %}
+    <form class="row g-3" method="post" action="{{ url_for('admin.save_work_log_mail_microsoft_settings') }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      {% if item %}<input type="hidden" name="sender_id" value="{{ item.id }}">{% endif %}
+      <div class="col-12">
+        <label class="form-label" for="mail-callback">Web 回呼網址</label>
+        <input class="form-control" id="mail-callback" value="{{ callback_url }}" readonly>
+        <div class="form-text">請將這個完整網址交給資服處登記。正式站請使用 HTTPS。</div>
+      </div>
+      <div class="col-md-6">
+        <label class="form-label" for="mail-tenant">租戶 ID</label>
+        <input class="form-control" id="mail-tenant" name="tenant_id" value="{{ microsoft.tenant_id }}" maxlength="36" required>
+      </div>
+      <div class="col-md-6">
+        <label class="form-label" for="mail-client">應用程式 ID</label>
+        <input class="form-control" id="mail-client" name="client_id" value="{{ microsoft.client_id }}" maxlength="36" required>
+      </div>
+      <div class="col-12">
+        <label class="form-label" for="mail-secret">應用程式密鑰值</label>
+        <input class="form-control" id="mail-secret" name="client_secret" type="password" autocomplete="new-password" maxlength="1024"{% if not microsoft.has_secret %} required{% endif %}>
+        <div class="form-text">{{ '留空會沿用同一應用程式的既有密鑰。' if microsoft.has_secret else '請使用 Entra 提供的密鑰值。信箱密碼請在第 3 步的 Microsoft 官方登入頁輸入。' }}</div>
+      </div>
+      <div class="col-12"><button class="btn btn-primary" data-confirm-action="確定儲存 Microsoft 設定？更換租戶或應用程式 ID 後，各寄件信箱須重新登入。">儲存 Microsoft 設定</button></div>
+    </form>
+  </details>
+</div></section>
+{% endif %}
+<div class="row g-3">
+  <section class="col-lg-7"><div class="card app-card"><div class="card-body">
+    <h2 class="h5">{% if kind == 'sender' %}2. {% endif %}{{ '編輯' if item else '新增' }}{{ label }}</h2>
+    <form method="post">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <div class="mb-3"><label class="form-label" for="option-name">名稱</label>
+        <input class="form-control" id="option-name" name="name" maxlength="120" value="{{ item.name if item else '' }}" required>
+      </div>
+      {% if kind == 'template' %}
+      <p class="small text-secondary">可用 {date} 插入工作日期，{count} 插入筆數。日誌表格由系統加入。</p>
+      {% set values = item.data if item else default_template %}
+      <div class="mb-3"><label class="form-label" for="option-subject">主旨</label>
+        <input class="form-control" id="option-subject" name="subject" value="{{ values.subject }}" maxlength="180" required>
+      </div>
+      <div class="mb-3"><label class="form-label" for="option-intro">表格前文字</label>
+        <textarea class="form-control" id="option-intro" name="intro" maxlength="1500" rows="3">{{ values.intro }}</textarea>
+      </div>
+      <div class="mb-3"><label class="form-label" for="option-closing">表格後文字</label>
+        <textarea class="form-control" id="option-closing" name="closing" maxlength="1000" rows="3">{{ values.closing }}</textarea>
+      </div>
+      {% elif kind == 'sender' %}
+      <p class="small text-secondary">輸入元智信箱完整地址，例如 <code>你的帳號@saturn.yzu.edu.tw</code>。儲存後，使用同一個信箱登入 Microsoft。</p>
+      <div class="mb-3"><label class="form-label" for="option-email">寄件 Email</label>
+        <input class="form-control" type="email" id="option-email" name="email" value="{{ item.data.email if item else '' }}" maxlength="254" required>
+      </div>
+      {% elif kind == 'contact' %}
+      <div class="mb-3"><label class="form-label" for="option-email">Email</label>
+        <input class="form-control" type="email" id="option-email" name="email" value="{{ item.data.email if item else '' }}" maxlength="254" required>
+      </div>
+      {% else %}
+      <fieldset class="mb-3">
+        <legend class="fs-6">群組成員</legend>
+        {% for contact in contacts %}
+        <label class="form-check text-break"><input class="form-check-input" type="checkbox" name="members" value="{{ contact.id }}"{% if item and contact.id in item.data.members %} checked{% endif %}> {{ contact.name }}（{{ contact.data.email }}）</label>
+        {% else %}<p class="text-secondary">請先新增收件人。</p>{% endfor %}
+      </fieldset>
+      {% endif %}
+      <div class="d-flex flex-wrap gap-2">
+        <button class="btn btn-primary" name="action" value="save">{{ '儲存並啟用' if item and not item.active else '儲存' }}</button>
+        {% if item and item.active %}
+        <button class="btn btn-outline-danger" name="action" value="disable" formnovalidate data-confirm-action="確定停用這個{{ label }}？使用中的排程可能需要更新。">停用</button>
+        {% endif %}
+      </div>
+    </form>
+    {% if kind == 'sender' and item and item.active %}
+    {% set connected = linked.get(item.id) == item.data.email %}
+    <form class="mt-3 pt-3 border-top" method="post" action="{{ url_for('admin.work_log_mail_microsoft', sender_id=item.id) }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <h2 class="h5">3. 連結信箱並測試</h2>
+      <p>授權狀態：{{ '已連結' if connected else '待授權' }}</p>
+      {% if graph_configured and microsoft.redirect_uri == callback_url %}
+      <p class="small text-secondary">在 Microsoft 官方頁面用 {{ item.data.email }} 登入，完成驗證並同意寄信權限。返回後可寄測試信給這個信箱。</p>
+      <button class="btn btn-primary" name="action" value="connect">{{ '重新連結 Microsoft' if connected else '使用 Microsoft 登入' }}</button>
+      {% if connected %}
+      <button class="btn btn-outline-primary" name="action" value="test">寄測試信到此信箱</button>
+      {% endif %}
+      {% else %}
+      <p class="text-secondary">請先完成上方第 1 步的 Microsoft 應用程式設定。</p>
+      {% endif %}
+      {% if connected %}
+      <button class="btn btn-outline-danger" name="action" value="disconnect" data-confirm-action="確定解除 Microsoft 連結？此信箱的寄送須重新授權。">解除連結</button>
+      {% endif %}
+    </form>
+    {% elif kind == 'sender' %}
+    <div class="mt-3 pt-3 border-top">
+      <h2 class="h5">3. 連結信箱並測試</h2>
+      <p class="small text-secondary mb-0">儲存並啟用信箱後，這裡會顯示「使用 Microsoft 登入」。授權完成後可在這裡寄測試信。</p>
+    </div>
+    {% endif %}
+  </div></div></section>
+  <section class="col-lg-5"><div class="card app-card"><div class="card-body">
+    <div class="d-flex flex-wrap justify-content-between gap-2 align-items-center mb-2">
+      <h2 class="h5 mb-0">現有{{ label }}</h2>
+      {% if item %}<a href="{{ url_for('admin.work_log_mail_option', kind=kind) }}">新增{{ label }}</a>{% endif %}
+    </div>
+    <ul class="list-group list-group-flush">
+      {% for entry in items %}
+      <li class="list-group-item px-0 text-break"><a href="{{ url_for('admin.work_log_mail_option', kind=kind, option_id=entry.id) }}">{{ entry.name }}</a>
+        {% if not entry.active %}<span class="badge text-bg-secondary">已停用</span>{% endif %}
+        {% if kind == 'sender' and entry.active %}
+        <span class="badge {{ 'text-bg-success' if linked.get(entry.id) == entry.data.email else 'text-bg-warning' }}">{{ '已連結' if linked.get(entry.id) == entry.data.email else '待授權' }}</span>
+        {% endif %}
+        {% if entry.data.email %}<small class="d-block text-secondary">{{ entry.data.email }}</small>{% endif %}
+      </li>
+      {% else %}<li class="list-group-item px-0 text-secondary">尚未建立{{ label }}。</li>{% endfor %}
+    </ul>
+  </div></div></section>
+</div>
+{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='js/requests.js') }}"></script>{% endblock %}

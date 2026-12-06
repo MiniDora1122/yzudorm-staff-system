@@ -1,0 +1,7 @@
+{% if log.review_note %}
+<div class="alert alert-{{ 'warning' if log.status.value == 'NEEDS_REVISION' else 'info' }} mt-3 text-break">
+  <strong>{{ '退回補充原因 / Reason for return' if log.status.value == 'NEEDS_REVISION' else '審核備註 / Review note' }}</strong>
+  {% if log.reviewer %}<div class="small">{{ log.reviewer.staff_profile.name if log.reviewer.staff_profile else (log.reviewer.display_name or log.reviewer.username) }} · {{ log.reviewed_at|localdt }}</div>{% endif %}
+  <div style="white-space:pre-wrap">{{ log.review_note }}</div>
+</div>
+{% endif %}

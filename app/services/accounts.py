@@ -6,7 +6,7 @@ import re
 from sqlalchemy.exc import IntegrityError
 
 from ..extensions import db
-from ..models import Role, StaffProfile, User
+from ..models import Role, StaffProfile, StaffType, User
 from .audit import add_audit
 
 
@@ -56,6 +56,14 @@ def validate_display_name(display_name: str) -> str:
     if not display_name or len(display_name) > 100:
         raise AccountError("INVALID_DISPLAY_NAME", "顯示名稱需為 1–100 字。")
     return display_name
+
+
+def unlock_login(*, user: User, actor_user_id: int) -> None:
+    user.failed_login_count = 0
+    user.login_locked_until = None
+    user.invalidate_sessions()
+    add_audit(actor_user_id, "LOGIN_LOCK_RESET", "User", user.id, f"管理員解除帳號 {user.username} 的登入鎖定")
+    db.session.commit()
 
 
 def ensure_unique_username(username: str) -> None:
@@ -120,6 +128,8 @@ def reset_admin_password(
         raise AccountError("SELF_RESET_NOT_ALLOWED", "不可在此重設自己的密碼，請使用導覽列的修改密碼功能。")
     user.set_password(temporary_password)
     user.must_change_password = True
+    user.failed_login_count = 0
+    user.login_locked_until = None
     user.invalidate_sessions()
     add_audit(
         actor_user_id,
@@ -193,6 +203,34 @@ def create_student_account(
     return profile
 
 
+def create_duty_staff_account(
+    *, username: str, temporary_password: str, password_confirmation: str,
+    name: str, employee_number: str, email: str, phone: str, actor_user_id: int,
+) -> StaffProfile:
+    username = normalize_username(username)
+    name, employee_number, email, phone = name.strip(), employee_number.strip().upper(), email.strip(), phone.strip()
+    validate_temporary_password(temporary_password, password_confirmation)
+    validate_profile_fields(name=name, email=email, phone=phone, nationality="台灣")
+    if not employee_number or len(employee_number) > 30:
+        raise AccountError("INVALID_EMPLOYEE_NUMBER", "員工編號需為 1–30 字。")
+    ensure_unique_username(username)
+    if db.session.scalar(db.select(StaffProfile.id).where(StaffProfile.employee_number == employee_number)) is not None:
+        raise AccountError("DUPLICATE_EMPLOYEE_NUMBER", "此員工編號已存在。")
+    user = User(username=username, role=Role.DUTY_STAFF, is_active=True, must_change_password=True)
+    user.set_password(temporary_password)
+    profile = StaffProfile(user=user, staff_type=StaffType.DUTY_STAFF, employee_number=employee_number,
+                           name=name, email=email or None, phone=phone or None, nationality="台灣")
+    db.session.add(profile)
+    try:
+        db.session.flush()
+        add_audit(actor_user_id, "DUTY_STAFF_ACCOUNT_CREATED", "User", user.id, f"建立值班人員帳號 {username}")
+        db.session.commit()
+    except IntegrityError as exc:
+        db.session.rollback()
+        raise AccountError("DUPLICATE_ACCOUNT", "帳號或員工編號已存在，未建立任何資料。") from exc
+    return profile
+
+
 def reset_student_password(
     *,
     profile: StaffProfile,
@@ -201,14 +239,16 @@ def reset_student_password(
     actor_user_id: int,
 ) -> None:
     validate_temporary_password(temporary_password, password_confirmation)
-    if profile.user.role != Role.STUDENT:
-        raise AccountError("INVALID_ROLE", "只能重設工讀生帳號的密碼。")
+    if profile.user.role not in {Role.STUDENT, Role.DUTY_STAFF}:
+        raise AccountError("INVALID_ROLE", "只能重設工讀生或值班人員帳號的密碼。")
     profile.user.set_password(temporary_password)
     profile.user.must_change_password = True
+    profile.user.failed_login_count = 0
+    profile.user.login_locked_until = None
     profile.user.invalidate_sessions()
     add_audit(
         actor_user_id,
-        "STUDENT_PASSWORD_RESET",
+        "DUTY_STAFF_PASSWORD_RESET" if profile.user.role == Role.DUTY_STAFF else "STUDENT_PASSWORD_RESET",
         "User",
         profile.user.id,
         f"重設工讀生帳號 {profile.user.username} 的臨時密碼，登入後須修改",

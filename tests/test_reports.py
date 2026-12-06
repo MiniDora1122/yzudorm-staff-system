@@ -104,6 +104,22 @@ def test_reports_are_admin_only_and_csv_has_utf8_bom_and_student_number(client, 
     assert "辦公室" in decoded
 
 
+def test_report_exports_store_user_formula_like_values_as_text(client, app):
+    add_august_shift(app)
+    with app.app_context():
+        profile = db.session.scalar(db.select(StaffProfile).where(StaffProfile.student_number == "TEST001"))
+        profile.name = "=1+1"
+        db.session.commit()
+    login(client)
+    csv_report = client.get("/admin/reports/shifts.csv?month=2026-08")
+    assert "'=1+1" in csv_report.data.decode("utf-8-sig")
+    workbook = client.get("/admin/reports/daily-hours-matrix.xlsx?month=2026-08")
+    sheet = load_workbook(BytesIO(workbook.data)).active
+    matching = [cell for row in sheet.iter_rows() for cell in row if cell.value == "=1+1"]
+    assert matching and all(cell.data_type == "s" for cell in matching)
+    assert sheet["AI3"].data_type == "f"
+
+
 def test_admin_can_update_student_number_but_duplicate_is_rejected(client, app):
     login(client)
     with app.app_context():

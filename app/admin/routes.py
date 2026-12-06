@@ -23,6 +23,8 @@ from ..models import (
     DocumentStatus,
     LeaveRequest,
     LeaveStatus,
+    Notification,
+    NotificationStatus,
     Role,
     SchedulingExceptionPeriod,
     SchedulingPolicy,
@@ -33,11 +35,14 @@ from ..models import (
     ShiftType,
     StaffCard,
     StaffProfile,
+    StaffType,
     StaffDocument,
     SwapAdminStatus,
     SwapRequest,
     User,
     WorkLocation,
+    WorkLog,
+    WorkLogStatus,
     utc_now,
 )
 from ..services.payroll import calculate_staff_cost, get_payroll_setting, minimum_wage_on, money, payable_hours_expression
@@ -47,8 +52,10 @@ from ..services.accounts import (
     AccountError,
     create_admin_account,
     create_student_account,
+    create_duty_staff_account,
     reset_admin_password,
     reset_student_password,
+    unlock_login,
 )
 from ..services.documents import (
     PAGE_LABELS,
@@ -121,6 +128,11 @@ def dashboard():
         "pending_swap": db.session.scalar(
             db.select(db.func.count()).select_from(SwapRequest).where(SwapRequest.admin_status == SwapAdminStatus.PENDING)
         ),
+        "pending_work_logs": db.session.scalar(
+            db.select(db.func.count()).select_from(WorkLog).where(
+                WorkLog.status.in_([WorkLogStatus.SUBMITTED, WorkLogStatus.IN_REVIEW, WorkLogStatus.NEEDS_REVISION])
+            )
+        ),
     }
     shift_types = db.session.scalars(
         db.select(ShiftType).where(ShiftType.is_active.is_(True)).order_by(ShiftType.display_order)
@@ -170,6 +182,31 @@ def notifications_page():
         pagination=pagination,
         dashboard_url=url_for("admin.dashboard"),
     )
+
+
+@bp.post("/notifications/<int:notification_id>/complete")
+@role_required(Role.ADMIN)
+def complete_notification_item(notification_id: int):
+    item = db.session.scalar(
+        db.select(Notification).where(
+            Notification.id == notification_id,
+            Notification.category == "WORK_LOG_MENTION",
+            Notification.recipient_user_id == current_user.id,
+        )
+    )
+    if item is None:
+        return ("Not found", 404)
+    if item.status == NotificationStatus.OPEN:
+        item.status = NotificationStatus.COMPLETED
+        item.completed_at = utc_now()
+        add_audit(current_user.id, "WORK_LOG_MENTION_ACKNOWLEDGED", "Notification", item.id, "收到工作日誌提及通知")
+    db.session.commit()
+    flash("通知已標記為收到。 / Notification acknowledged.", "success")
+    if request.form.get("source") == "work_logs":
+        parts = item.notification_key.split(":")
+        log_id = int(parts[1]) if len(parts) == 3 and parts[1].isdigit() else None
+        return redirect(url_for("admin.work_logs_page", log_id=log_id, _anchor=f"work-log-{log_id}" if log_id else None))
+    return redirect(url_for("admin.notifications_page"))
 
 
 @bp.get("/audit-logs")
@@ -650,16 +687,16 @@ def import_shifts():
 @bp.get("/shifts/import-errors.csv")
 @role_required(Role.ADMIN)
 def shift_import_errors():
-    output = StringIO()
-    writer = csv.writer(output)
-    writer.writerow(["列號", "日期", "學號", "班別代碼", "錯誤"])
-    for error in session.get("shift_import_errors", []):
-        writer.writerow([
+    from ..services.reports import csv_bytes
+
+    data = csv_bytes(["列號", "日期", "學號", "班別代碼", "錯誤"], [
+        [
             error.get("line", ""), error.get("date", ""), error.get("student_number", ""),
             error.get("shift_type_code", ""), error.get("message", ""),
-        ])
+        ] for error in session.get("shift_import_errors", [])
+    ])
     return send_file(
-        BytesIO(("\ufeff" + output.getvalue()).encode("utf-8")),
+        BytesIO(data),
         mimetype="text/csv; charset=utf-8", as_attachment=True,
         download_name="shift-import-errors.csv",
     )
@@ -698,7 +735,7 @@ def staff():
     direction = request.args.get("direction", "asc")
     sort_columns = {
         "name": db.func.lower(StaffProfile.name),
-        "student_number": db.func.lower(StaffProfile.student_number),
+        "student_number": db.func.lower(db.func.coalesce(StaffProfile.student_number, StaffProfile.employee_number, "")),
         "contact": db.func.lower(db.func.coalesce(StaffProfile.email, StaffProfile.phone, "")),
         "nationality": db.func.lower(StaffProfile.nationality),
     }
@@ -708,6 +745,9 @@ def staff():
         direction = "asc"
     order_expression = sort_columns[sort_key]
     order_expression = order_expression.desc() if direction == "desc" else order_expression.asc()
+    roster_type = request.args.get("type", "STUDENT").upper()
+    if roster_type not in {StaffType.STUDENT.value, StaffType.DUTY_STAFF.value}:
+        roster_type = StaffType.STUDENT.value
     account_status = request.args.get("status", "active")
     if account_status not in {"active", "archived"}:
         account_status = "active"
@@ -717,13 +757,17 @@ def staff():
         .join(StaffProfile.user)
         .order_by(order_expression, StaffProfile.id)
     )
-    statement = statement.where(User.is_active.is_(account_status == "active"))
+    statement = statement.where(
+        User.is_active.is_(account_status == "active"),
+        StaffProfile.staff_type == StaffType(roster_type),
+    )
     if search:
         pattern = f"%{search}%"
         statement = statement.where(
             db.or_(
                 StaffProfile.name.ilike(pattern),
                 StaffProfile.student_number.ilike(pattern),
+                StaffProfile.employee_number.ilike(pattern),
                 User.username.ilike(pattern),
                 StaffProfile.email.ilike(pattern),
                 StaffProfile.nationality.ilike(pattern),
@@ -773,6 +817,7 @@ def staff():
         account_status=account_status,
         search=search,
         cards_by_staff=cards_by_staff,
+        roster_type=roster_type,
     )
 
 
@@ -837,6 +882,20 @@ def reset_administrator_password(user_id: int):
     return redirect(url_for("admin.admin_accounts"))
 
 
+@bp.post("/accounts/<int:user_id>/unlock-login")
+@role_required(Role.ADMIN)
+def unlock_account_login(user_id: int):
+    user = db.session.get(User, user_id)
+    if user is None or not user.is_active:
+        flash("找不到有效帳號。 / Active account not found.", "danger")
+    elif user.id == current_user.id:
+        flash("目前登入帳號不需要由自己解鎖。 / The current account cannot be unlocked here.", "warning")
+    else:
+        unlock_login(user=user, actor_user_id=current_user.id)
+        flash(f"已解除 {user.username} 的登入鎖定。 / Login lock cleared for {user.username}.", "success")
+    return redirect(request.referrer or url_for("admin.admin_accounts"))
+
+
 @bp.post("/admin-accounts/<int:user_id>/delete")
 @role_required(Role.ADMIN)
 def delete_administrator(user_id: int):
@@ -883,6 +942,20 @@ def restore_administrator(user_id: int):
 @role_required(Role.ADMIN)
 def create_staff():
     try:
+        account_type = request.form.get("account_type", "STUDENT")
+        if account_type == "DUTY_STAFF":
+            profile = create_duty_staff_account(
+                username=request.form.get("username", ""),
+                temporary_password=request.form.get("temporary_password", ""),
+                password_confirmation=request.form.get("confirm_temporary_password", ""),
+                name=request.form.get("name", ""),
+                employee_number=request.form.get("employee_number", ""),
+                email=request.form.get("email", ""),
+                phone=request.form.get("phone", ""),
+                actor_user_id=current_user.id,
+            )
+            flash(f"已建立 {profile.name} 的值班人員帳號；首次登入後會強制修改密碼。", "success")
+            return redirect(url_for("admin.staff", type="DUTY_STAFF"))
         nationality = canonical_country_name(request.form.get("nationality", ""))
         profile = create_student_account(
             username=request.form.get("username", ""),
@@ -1195,7 +1268,8 @@ def update_staff(staff_id: int):
         flash("找不到指定工讀生。", "danger")
         return redirect(url_for("admin.staff"))
     name = request.form.get("name", "").strip()
-    student_number = request.form.get("student_number", "").strip().upper()
+    is_duty = profile.user.role == Role.DUTY_STAFF
+    staff_number = request.form.get("employee_number" if is_duty else "student_number", "").strip().upper()
     email = request.form.get("email", "").strip()
     phone = request.form.get("phone", "").strip()
     try:
@@ -1206,17 +1280,17 @@ def update_staff(staff_id: int):
     if not name or len(name) > 100:
         flash("姓名需為 1–100 字。", "danger")
         return redirect(url_for("admin.staff"))
-    if not re.fullmatch(r"[A-Z0-9_-]{3,30}", student_number):
-        flash("學號需為 3–30 位英數字、底線或連字號。", "danger")
+    if not re.fullmatch(r"[A-Z0-9_-]{1,30}" if is_duty else r"[A-Z0-9_-]{3,30}", staff_number):
+        flash("員工編號需為 1–30 位英數字、底線或連字號。" if is_duty else "學號需為 3–30 位英數字、底線或連字號。", "danger")
         return redirect(url_for("admin.staff"))
     duplicate = db.session.scalar(
         db.select(StaffProfile).where(
-            StaffProfile.student_number == student_number,
+            (StaffProfile.employee_number if is_duty else StaffProfile.student_number) == staff_number,
             StaffProfile.id != profile.id,
         )
     )
     if duplicate:
-        flash("此學號已由其他工讀生使用。", "danger")
+        flash("此員工編號已由其他值班人員使用。" if is_duty else "此學號已由其他工讀生使用。", "danger")
         return redirect(url_for("admin.staff"))
     if len(email) > 255 or (email and ("@" not in email or "." not in email.rsplit("@", 1)[-1])):
         flash("Email 格式錯誤。", "danger")
@@ -1225,7 +1299,10 @@ def update_staff(staff_id: int):
         flash("聯絡電話或國籍格式錯誤。", "danger")
         return redirect(url_for("admin.staff"))
     profile.name = name
-    profile.student_number = student_number
+    if is_duty:
+        profile.employee_number = staff_number
+    else:
+        profile.student_number = staff_number
     profile.email = email or None
     profile.phone = phone or None
     profile.nationality = nationality
@@ -1234,7 +1311,7 @@ def update_staff(staff_id: int):
         "STAFF_PROFILE_UPDATED",
         "StaffProfile",
         profile.id,
-        f"更新工讀生基本資料與學號 {student_number}",
+            f"更新人員基本資料與識別編號 {staff_number}",
     )
     db.session.commit()
     flash("工讀生基本資料與學號已更新。", "success")

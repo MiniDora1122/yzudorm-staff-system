@@ -1,8 +1,9 @@
 # Copyright (c) 2026 Tay Yang Long. All Rights Reserved. Designed & Developed by Tay Yang Long.
-from datetime import date
+from datetime import date, timedelta
 
 from app.extensions import db
 from app.models import AuditLog, Role, Shift, ShiftSeries, ShiftStatus, ShiftType, StaffProfile, User, WorkLocation
+from app.time_utils import local_today
 
 from .conftest import login
 
@@ -158,7 +159,8 @@ def test_admin_and_unused_student_accounts_can_be_deleted_but_not_current_admin(
 def test_student_with_future_shift_must_clear_schedule_before_deletion(client, app):
     values = assignment_ids(app)
     login(client)
-    shift = create_shift(client, shift_date="2026-10-06", staff_id=values["student_two"], shift_type_id=values["am"])
+    future_date = local_today() + timedelta(days=7)
+    shift = create_shift(client, shift_date=future_date.isoformat(), staff_id=values["student_two"], shift_type_id=values["am"])
     client.post(f"/admin/staff/{values['student_two']}/delete")
     with app.app_context():
         assert db.session.get(StaffProfile, values["student_two"]).user.is_active is True

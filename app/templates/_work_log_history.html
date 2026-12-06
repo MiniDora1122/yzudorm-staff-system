@@ -1,0 +1,12 @@
+<details class="mt-3 work-log-history">
+<summary class="small">操作流程 / Activity history</summary>
+<ol class="small mt-2 mb-0 ps-3">
+{% for event in history_by_log.get(log.id, []) %}
+<li class="mb-3 text-break">
+  <div class="text-secondary">{{ event.created_at|localdt }} · <strong>{{ event.actor.staff_profile.name if event.actor and event.actor.staff_profile else ((event.actor.display_name or event.actor.username) if event.actor else '系統 / System') }}</strong></div>
+  <strong>{{ {'WORK_LOG_CREATED':'建立日誌 / Created','WORK_LOG_SUBMITTED':'送出日誌 / Submitted','WORK_LOG_APPROVE':'核准 / Approved','WORK_LOG_RETURN':'退回補充 / Returned','WORK_LOG_CLOSE':'結案 / Closed','WORK_LOG_COMMENTED':'備註／回覆 / Note or reply','WORK_LOG_VOIDED':'作廢 / Voided','WORK_LOG_DELETED':'刪除日誌 / Deleted','WORK_LOG_MENTION_ACKNOWLEDGED':'收到提及 / Mention acknowledged'}.get(event.action, event.action) }}</strong>
+  {% if event.internal %}<span class="badge text-bg-secondary">管理員內部 / Administrators only</span>{% endif %}
+  {% if event.detail %}<div class="mt-1" style="white-space:pre-wrap">{{ event.detail }}</div>{% endif %}
+</li>
+{% else %}<li>尚無操作紀錄 / No activity yet</li>{% endfor %}
+</ol></details>

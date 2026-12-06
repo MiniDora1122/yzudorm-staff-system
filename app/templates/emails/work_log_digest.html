@@ -1,0 +1,24 @@
+{% macro lines(value) %}{% for line in value.splitlines() %}{{ line }}{% if not loop.last %}<br>{% endif %}{% endfor %}{% endmacro %}
+<div lang="zh-Hant" style="font-family:Arial,'Microsoft JhengHei',sans-serif;color:#17243a;font-size:14px;line-height:1.55">
+  {% if digest.intro %}<p>{{ lines(digest.intro) }}</p>{% endif %}
+  <p><strong>{{ digest.date }}</strong>　共 {{ digest.count }} 筆工作日誌</p>
+  <table style="width:100%;table-layout:fixed;border-collapse:collapse;text-align:left">
+    <thead>
+      <tr style="background:#eaf0fa">
+        <th scope="col" style="width:25%;border:1px solid #bcc9da;padding:6px">班別</th>
+        <th scope="col" style="width:20%;border:1px solid #bcc9da;padding:6px">填寫人</th>
+        <th scope="col" style="border:1px solid #bcc9da;padding:6px">工作內容</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for row in digest.rows %}
+      <tr>
+        <td style="vertical-align:top;border:1px solid #bcc9da;padding:6px;overflow-wrap:anywhere">{{ row.shift }}</td>
+        <td style="vertical-align:top;border:1px solid #bcc9da;padding:6px;overflow-wrap:anywhere">{{ row.author }}</td>
+        <td style="vertical-align:top;border:1px solid #bcc9da;padding:6px;overflow-wrap:anywhere">{{ lines(row.content) }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% if digest.closing %}<p>{{ lines(digest.closing) }}</p>{% endif %}
+</div>

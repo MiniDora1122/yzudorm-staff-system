@@ -21,6 +21,28 @@ def test_login_failure_returns_401(client):
     assert "帳號或密碼錯誤".encode() in response.data
 
 
+def test_admin_can_unlock_account_after_repeated_password_failures(client, app):
+    for _ in range(5):
+        assert login(client, password="wrong-password").status_code == 401
+    assert login(client, password="wrong-password").status_code == 429
+    with app.app_context():
+        user = db.session.scalar(db.select(User).where(User.username == "admin-test"))
+        assert user.login_locked_until is not None
+        user_id = user.id
+        unlocker = User(username="admin-unlocker", role=user.role)
+        unlocker.set_password("Unlocker!2026")
+        db.session.add(unlocker)
+        db.session.commit()
+    admin_client = app.test_client()
+    login(admin_client, "admin-unlocker", "Unlocker!2026")
+    response = admin_client.post(f"/admin/accounts/{user_id}/unlock-login", follow_redirects=False)
+    assert response.status_code in {302, 303}
+    with app.app_context():
+        user = db.session.get(User, user_id)
+        assert user.login_locked_until is None
+        assert user.failed_login_count == 0
+
+
 def test_logout_clears_session(client):
     login(client)
     response = client.post("/auth/logout", follow_redirects=False)

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import base64
 from pathlib import Path
 from uuid import uuid4
 
@@ -11,6 +12,7 @@ from flask import current_app
 from PIL import Image, ImageOps, UnidentifiedImageError
 from werkzeug.datastructures import FileStorage
 from werkzeug.utils import secure_filename
+from dotenv import dotenv_values
 
 from ..extensions import db
 from ..models import (
@@ -70,6 +72,24 @@ def _fernet() -> Fernet:
         return Fernet(key)
     except (TypeError, ValueError) as exc:
         raise RuntimeError("DOCUMENT_ENCRYPTION_KEY 不是有效的 Fernet 金鑰。") from exc
+
+
+def _fernet_candidates() -> list[Fernet]:
+    keys = [str(current_app.config.get("DOCUMENT_ENCRYPTION_KEY") or "")]
+    recovery_env = Path(current_app.config["DOCUMENT_KEY_BACKUP_DIR"]).resolve() / "application-env.backup"
+    if recovery_env.is_file():
+        backup_secret = dotenv_values(recovery_env).get("SECRET_KEY")
+        if backup_secret:
+            keys.append(base64.urlsafe_b64encode(hashlib.sha256(
+                b"staff-document:" + str(backup_secret).encode("utf-8")
+            ).digest()).decode("ascii"))
+    result = []
+    for key in dict.fromkeys(keys):
+        try:
+            result.append(Fernet(key.encode("ascii")))
+        except (TypeError, ValueError):
+            continue
+    return result
 
 
 def _storage_root() -> Path:
@@ -257,7 +277,13 @@ def read_document(document: StaffDocument) -> bytes:
         raise DocumentError("DOCUMENT_UNAVAILABLE", "文件影像已不存在。")
     path = _document_path(document.storage_key)
     try:
-        return _fernet().decrypt(path.read_bytes())
+        encrypted = path.read_bytes()
+        for fernet in _fernet_candidates():
+            try:
+                return fernet.decrypt(encrypted)
+            except InvalidToken:
+                continue
+        raise InvalidToken
     except (FileNotFoundError, InvalidToken) as exc:
         raise DocumentError("DOCUMENT_UNAVAILABLE", "文件不存在或無法解密。") from exc
 

@@ -8,9 +8,10 @@ from pathlib import Path
 from apscheduler.schedulers.background import BackgroundScheduler
 
 from ..extensions import db
-from .backups import run_backup_if_due
+from .backups import run_backup_if_due, run_restore_drill_if_due
 from .retention import run_cleanup_if_due
 from .notifications import refresh_notifications_for_user
+from .work_log_mail import run_work_log_mail_if_due
 from ..models import Role, User
 
 
@@ -59,6 +60,16 @@ def _maintenance_tick(app) -> None:
             # an unexpected maintenance error from terminating the scheduler thread.
             db.session.rollback()
             app.logger.exception("Scheduled maintenance tick failed")
+        try:
+            run_work_log_mail_if_due()
+        except Exception:
+            db.session.rollback()
+            app.logger.error("Scheduled work-log mail check failed")
+        try:
+            run_restore_drill_if_due()
+        except Exception:
+            db.session.rollback()
+            app.logger.exception("Scheduled restore drill check failed")
 
 
 def init_maintenance_scheduler(app) -> None:

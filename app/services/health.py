@@ -61,10 +61,17 @@ def system_health_summary() -> dict:
         path = Path(database)
         if path.is_file():
             database_size = path.stat().st_size
+    reported_queues = db.session.scalars(db.select(AttendanceDevice.queue_status).where(
+        AttendanceDevice.is_active.is_(True), AttendanceDevice.deleted_at.is_(None),
+    )).all()
+    queue_totals = {key: sum(counts.get(key, 0) for counts in reported_queues if counts)
+                    for key in ("pending", "rejected", "unreadable")}
     return {
         "last_backup_success": success,
         "last_backup_failure": failure,
         "offline_devices": offline_attendance_devices(),
+        "queue_totals": queue_totals,
+        "queue_reporting_devices": sum(counts is not None for counts in reported_queues),
         "mac_change_count": db.session.scalar(
             db.select(db.func.count()).select_from(AttendanceDevice).where(
                 AttendanceDevice.identity_changed_at.is_not(None)

@@ -12,6 +12,7 @@ from ..models import (
     LeaveRequest,
     LeaveStatus,
     MonthlySettlement,
+    PunchStep,
     RequirementStatus,
     Shift,
     ShiftPublicationStatus,
@@ -23,7 +24,7 @@ from ..models import (
     utc_now,
 )
 from .audit import add_audit
-from .scheduling import month_bounds
+from .scheduling import month_bounds, schedule_serialized
 from .compliance import missing_required_document_types
 
 
@@ -82,12 +83,12 @@ def period_summary(value: date) -> dict:
         .where(
             Shift.shift_date >= start,
             Shift.shift_date < end,
-            AttendanceEvent.status.in_({
+            db.or_(AttendanceEvent.punch_step == PunchStep.WORK_LOG, AttendanceEvent.status.in_({
                 AttendanceStatus.LATE_REASON_REQUIRED,
                 AttendanceStatus.LATE_PENDING_REVIEW,
                 AttendanceStatus.MISSING_CLOCK_IN,
                 AttendanceStatus.UNMATCHED,
-            }),
+            })),
         )
     ) or 0
     unreconciled_count = db.session.scalar(
@@ -99,7 +100,7 @@ def period_summary(value: date) -> dict:
             Shift.shift_date < end,
             Shift.status == ShiftStatus.SCHEDULED,
             Shift.publication_status == ShiftPublicationStatus.PUBLISHED,
-            AttendanceReconciliation.id.is_(None),
+            db.or_(AttendanceReconciliation.id.is_(None), AttendanceReconciliation.needs_review.is_(True)),
         )
     ) or 0
     open_requirement_count = db.session.scalar(
@@ -189,6 +190,7 @@ def publish_month(value: date, *, actor_user_id: int) -> int:
     return len(shifts)
 
 
+@schedule_serialized
 def close_month(value: date, *, actor_user_id: int) -> MonthlySettlement:
     start = month_start_for(value)
     summary = period_summary(start)
@@ -211,6 +213,7 @@ def close_month(value: date, *, actor_user_id: int) -> MonthlySettlement:
     return settlement
 
 
+@schedule_serialized
 def unlock_month(value: date, *, reason: str, actor_user_id: int) -> MonthlySettlement:
     start = month_start_for(value)
     settlement = settlement_for(start)

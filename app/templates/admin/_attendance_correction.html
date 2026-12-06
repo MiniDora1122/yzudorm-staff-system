@@ -1,0 +1,60 @@
+{% macro one_off_fields(selected_date, locations=none, students=none) %}
+<details class="border rounded p-2 mt-2">
+  <summary>建立單次正式排班</summary>
+  <p class="small text-secondary my-2">只用於所選工讀生的此次出勤。</p>
+  <div class="row g-2">
+    <label class="col-12"><input class="form-check-input me-1" type="checkbox" name="create_one_off" value="yes">使用單次排班</label>
+    {% if students is not none %}
+    <label class="col-md-6">工讀生
+      <select class="form-select" name="staff_id"><option value="">請選擇</option>
+        {% for student in students %}<option value="{{ student.id }}">{{ student.name }} · {{ student.student_number }}</option>{% endfor %}
+      </select>
+    </label>
+    <label class="col-md-6">地點
+      <select class="form-select" name="location_id"><option value="">請選擇</option>
+        {% for location in locations %}<option value="{{ location.id }}">{{ location.name }}</option>{% endfor %}
+      </select>
+    </label>
+    {% endif %}
+    <label class="col-md-4">排班日期<input class="form-control" type="date" name="one_off_date" value="{{ selected_date }}"></label>
+    <label class="col-md-4">開始<input class="form-control" type="time" name="one_off_start"></label>
+    <label class="col-md-4">結束<input class="form-control" type="time" name="one_off_end"></label>
+    {% if students is not none %}
+    <label class="col-12"><input class="form-check-input me-1" type="checkbox" name="allow_location_overlap" value="yes">已確認同地點同時段可多人排班</label>
+    {% endif %}
+  </div>
+</details>
+{% endmacro %}
+
+{% macro correction_form(selected_date, shifts, event=none, locations=none, students=none) %}
+<form method="post" action="{{ url_for('admin.correct_attendance', event_id=event.id) if event else url_for('admin.correct_attendance') }}" class="small">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <input type="hidden" name="date" value="{{ selected_date }}">
+  <div class="row g-2">
+    <label class="col-12">正式排班
+      <select class="form-select" name="shift_id">
+        <option value="">選擇正式排班，或在下方建立單次排班</option>
+        {% for shift in shifts %}
+        <option value="{{ shift.id }}" {% if event and event.shift_id == shift.id %}selected{% endif %}>{{ shift.staff.name }} · {{ shift.shift_date }} · {{ shift.shift_type.work_location.name }} {{ shift.shift_type.start_time.strftime('%H:%M') }}–{{ shift.shift_type.end_time.strftime('%H:%M') }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    {% if event %}
+    <label class="col-12 col-md-4">卡別
+      <select class="form-select" name="direction" required>
+        <option value="IN" {% if event.direction.value == 'IN' %}selected{% endif %}>上班</option>
+        <option value="OUT" {% if event.direction.value == 'OUT' %}selected{% endif %}>下班</option>
+      </select>
+    </label>
+    <label class="col-12 col-md-8">更正時間<input class="form-control" type="datetime-local" name="punch_at" value="{{ event.effective_time|localdt('%Y-%m-%dT%H:%M:%S') }}" step="1" required></label>
+    {% else %}
+    <label class="col-md-6">補登上班<input class="form-control" type="datetime-local" name="clock_in"></label>
+    <label class="col-md-6">補登下班<input class="form-control" type="datetime-local" name="clock_out"></label>
+    {% endif %}
+    <label class="col-12">補正原因<textarea class="form-control" name="reason" maxlength="1000" rows="2" required></textarea></label>
+  </div>
+  {{ one_off_fields(selected_date, locations, students) }}
+  {% if event %}<p class="text-secondary my-2">若更正所屬排班，已配對的另一張卡和日誌會一併移至新排班。</p>{% endif %}
+  <button class="btn btn-outline-primary mt-2" type="submit" data-confirm-action="確定儲存此打卡補正？">{{ '儲存更正' if event else '確認補登' }}</button>
+</form>
+{% endmacro %}

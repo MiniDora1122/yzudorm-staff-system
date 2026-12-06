@@ -139,7 +139,7 @@ def build_monthly_hours_workbook(start: date, end: date) -> bytes:
         sheet.merge_cells(start_row=header_row + 1, start_column=2, end_row=last_calendar_row, end_column=2)
         sheet.cell(header_row, 1, f"人員 {index}")
         sheet.cell(header_row, 2, f"{start.month}月")
-        sheet.cell(header_row + 1, 2, f"{profile.student_number}\n{profile.name}")
+        sheet.cell(header_row + 1, 2, f"{profile.student_number}\n{profile.name}").data_type = "s"
         for offset, weekday in enumerate(WEEKDAYS, start=3):
             sheet.cell(header_row, offset, weekday)
 
@@ -261,8 +261,8 @@ def build_daily_hours_matrix_workbook(start: date, end: date) -> bytes:
     for index, profile in enumerate(profiles, start=1):
         row = first_data_row + index - 1
         sheet.cell(row, 1, index)
-        sheet.cell(row, 2, profile.student_number)
-        sheet.cell(row, 3, profile.name)
+        sheet.cell(row, 2, profile.student_number).data_type = "s"
+        sheet.cell(row, 3, profile.name).data_type = "s"
         sheet.cell(row, 2).number_format = "@"
         for day_index, day in enumerate(days, start=4):
             hours = hours_by_staff_date.get((profile.id, day), Decimal("0"))
@@ -344,11 +344,17 @@ def build_daily_hours_matrix_workbook(start: date, end: date) -> bytes:
     return output.getvalue()
 
 
+def csv_text_cell(value):
+    if isinstance(value, str) and (value.startswith(("\t", "\r", "\n")) or value.lstrip().startswith(("=", "+", "-", "@", "＝", "＋", "－", "＠"))):
+        return "'" + value
+    return value
+
+
 def csv_bytes(headers: list[str], rows: list[list[object]]) -> bytes:
     output = StringIO(newline="")
     writer = csv.writer(output)
     writer.writerow(headers)
-    writer.writerows(rows)
+    writer.writerows([csv_text_cell(value) for value in row] for row in rows)
     return output.getvalue().encode("utf-8-sig")
 
 

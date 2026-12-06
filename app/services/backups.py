@@ -2,9 +2,13 @@
 from __future__ import annotations
 
 import hashlib
+import shutil
+from tempfile import TemporaryDirectory
 from datetime import timedelta, timezone
 from pathlib import Path
+from zipfile import ZipFile
 
+from dotenv import dotenv_values
 from flask import current_app
 
 from deployment.create_portable_backup import create_backup
@@ -182,8 +186,84 @@ def run_backup_if_due() -> BackupRun | None:
     return run_backup()
 
 
+def _smoke_test_restored_backup(archive_path: Path, manifest: dict) -> None:
+    from cachelib.file import FileSystemCache
+    from flask_migrate import upgrade
+    from secrets import token_urlsafe
+
+    from .. import create_app
+    from ..models import Role, StaffDocument, User, WorkLogMailAuthorization, WorkLogMailMicrosoftSettings
+    from .documents import read_document
+    from .work_log_oauth import _cipher
+
+    migrations = Path(current_app.root_path).parent / "migrations"
+    with TemporaryDirectory(prefix="dorm-staff-restore-drill-") as temporary:
+        root = Path(temporary)
+        files = set(manifest["files"])
+        if not {".env", "instance/dorm_staff.db"} <= files:
+            raise RuntimeError("Backup manifest is missing the database or environment.")
+        with ZipFile(archive_path) as archive:
+            for name in files:
+                if name not in {".env", "instance/dorm_staff.db"} and not name.startswith(
+                    ("instance/private_documents/", "instance/private_keys/")
+                ):
+                    continue
+                destination = (root / name).resolve()
+                if not destination.is_relative_to(root) or ":" in name or "\\" in name:
+                    raise RuntimeError("Unsafe path in restore archive.")
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                with archive.open(name) as source, destination.open("wb") as target:
+                    shutil.copyfileobj(source, target)
+        env = dotenv_values(root / ".env", interpolate=False)
+        if not env.get("SECRET_KEY") or len(env["SECRET_KEY"]) < 32:
+            raise RuntimeError("Restored environment has no usable application key.")
+        instance = root / "instance"
+        restored = create_app({
+            "TESTING": True,
+            "SECRET_KEY": env["SECRET_KEY"],
+            "SQLALCHEMY_DATABASE_URI": f"sqlite:///{(instance / 'dorm_staff.db').as_posix()}",
+            "SESSION_TYPE": "cachelib",
+            "SESSION_CACHELIB": FileSystemCache(str(root / "sessions")),
+            "SESSION_COOKIE_SECURE": False,
+            "TRUST_PROXY": False,
+            "WTF_CSRF_ENABLED": False,
+            "MAINTENANCE_SCHEDULER_ENABLED": False,
+            "AUTOMATIC_BACKUP_ENABLED": False,
+            "DOCUMENT_STORAGE_DIR": str(instance / "private_documents"),
+            "DOCUMENT_KEY_DIR": str(instance / "private_keys"),
+            "DOCUMENT_KEY_BACKUP_DIR": str(instance / "private_keys" / "backup"),
+            "DOCUMENT_ENCRYPTION_KEY": env.get("DOCUMENT_ENCRYPTION_KEY"),
+        })
+        with restored.app_context():
+            try:
+                upgrade(directory=str(migrations))
+                for document in db.session.scalars(db.select(StaffDocument).where(StaffDocument.storage_key.is_not(None))):
+                    read_document(document)
+                cipher = _cipher()
+                settings = db.session.get(WorkLogMailMicrosoftSettings, 1)
+                if settings:
+                    cipher.decrypt(settings.encrypted_secret.encode())
+                for authorization in db.session.scalars(db.select(WorkLogMailAuthorization)):
+                    cipher.decrypt(authorization.encrypted_token.encode())
+                username, password = "drill-" + token_urlsafe(12), token_urlsafe(24)
+                admin = User(username=username, role=Role.ADMIN)
+                admin.set_password(password)
+                db.session.add(admin)
+                db.session.commit()
+                client = restored.test_client()
+                if client.get("/healthz").status_code != 200 or client.post(
+                    "/auth/login", data={"username": username, "password": password}
+                ).status_code != 302:
+                    raise RuntimeError("Restored application health or sign-in failed.")
+                if client.get("/admin/work-logs/export.csv").status_code != 200:
+                    raise RuntimeError("Restored application could not export a protected report.")
+            finally:
+                db.session.remove()
+                db.engine.dispose()
+
+
 @document_storage_serialized
-def run_restore_drill(run: BackupRun, *, actor_user_id: int) -> bool:
+def run_restore_drill(run: BackupRun, *, actor_user_id: int | None) -> bool:
     run.last_drill_at = utc_now()
     try:
         if not run.filename:
@@ -192,18 +272,39 @@ def run_restore_drill(run: BackupRun, *, actor_user_id: int) -> bool:
         archive = (root / run.filename).resolve()
         if archive.parent != root or not archive.is_file():
             raise RuntimeError("Backup archive is missing or outside the backup directory.")
+        if run.sha256 and _file_sha256(archive) != run.sha256:
+            raise RuntimeError("Backup archive SHA-256 does not match the original run.")
         manifest = verify_backup(archive)
+        _smoke_test_restored_backup(archive, manifest)
         run.last_drill_status = "SUCCESS"
-        run.last_drill_message = f"SQLite and {manifest.get('verified_document_count', 0)} encrypted documents restored and verified."
+        run.last_drill_message = f"Isolated app passed migration, sign-in, report export and Outlook key checks. Verified documents: {manifest.get('verified_document_count', 0)}."
         add_audit(actor_user_id, "BACKUP_RESTORE_DRILL_SUCCEEDED", "BackupRun", run.id, f"備份復原演練成功：{run.filename}")
         result = True
     except Exception as exc:
         run.last_drill_status = "FAILED"
-        run.last_drill_message = str(exc)[:500]
+        run.last_drill_message = str(exc)[:500] if isinstance(exc, RuntimeError) else f"Isolated restore check failed ({type(exc).__name__})."
         add_audit(actor_user_id, "BACKUP_RESTORE_DRILL_FAILED", "BackupRun", run.id, "備份復原演練失敗")
         result = False
     db.session.commit()
     return result
+
+
+def run_restore_drill_if_due() -> None:
+    if not backup_policy()["enabled"]:
+        return
+    now = utc_now()
+    recent = db.session.scalar(db.select(BackupRun.id).where(db.or_(
+        db.and_(BackupRun.last_drill_status == "FAILED", BackupRun.last_drill_at >= now - timedelta(days=1)),
+        db.and_(BackupRun.last_drill_status == "SUCCESS", BackupRun.last_drill_at >= now - timedelta(days=30),
+                BackupRun.last_drill_message.startswith("Isolated app passed")),
+    )).limit(1))
+    if recent:
+        return
+    run = db.session.scalar(db.select(BackupRun).where(BackupRun.status == "SUCCESS",
+                            BackupRun.finished_at >= now - timedelta(days=30))
+                            .order_by(BackupRun.started_at.desc()).limit(1))
+    if run:
+        run_restore_drill(run, actor_user_id=None)
 
 
 def register_backup_commands(app) -> None:
@@ -214,3 +315,19 @@ def register_backup_commands(app) -> None:
     def backup_run_command(actor_user_id: int | None):
         run = run_backup(actor_user_id=actor_user_id)
         click.echo(f"Backup {run.status}: {run.filename or run.validation_message}")
+
+    @app.cli.command("backup-drill")
+    @click.option("--actor-user-id", type=int, required=True)
+    def backup_drill_command(actor_user_id: int):
+        from ..models import Role, User
+
+        actor = db.session.get(User, actor_user_id)
+        if not actor or not actor.is_active or actor.role != Role.ADMIN:
+            raise click.ClickException("An active administrator is required.")
+        run = db.session.scalar(db.select(BackupRun).where(BackupRun.status == "SUCCESS")
+                                .order_by(BackupRun.started_at.desc()).limit(1))
+        if run is None:
+            raise click.ClickException("No successful backup to restore.")
+        if not run_restore_drill(run, actor_user_id=actor_user_id):
+            raise click.ClickException(run.last_drill_message)
+        click.echo(run.last_drill_message)

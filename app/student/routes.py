@@ -29,6 +29,9 @@ from ..models import (
     SwapAdminStatus,
     SwapRequest,
     WorkLocation,
+    WorkLog,
+    WorkLogStatus,
+    WorkLogType,
 )
 from ..services.payroll import calculate_staff_cost, get_payroll_setting, payable_hours_expression
 from ..services.audit import add_audit
@@ -59,8 +62,10 @@ from ..services.requests import (
     create_swap_request,
     respond_swap_request,
 )
-from ..services.scheduling import month_bounds, shift_to_event
+from ..services.attendance import active_punch_logs, pending_punch_directions, submit_punch_log
+from ..services.scheduling import month_bounds, schedule_serialized, shift_to_event
 from ..services.attendance import attendance_annotations
+from ..services.work_logs import add_comment, create_log, delete_unreviewed_log, list_logs, work_log_history
 from ..services.workflow_calendar import (
     add_annotations,
     direct_swap_invitations,
@@ -90,6 +95,11 @@ def require_foreign_student_documents():
         "student.download_staff_document",
         "student.download_staff_document_set",
         "student.delete_staff_document",
+        "student.work_logs_page",
+        "student.create_work_log",
+        "student.submit_work_log",
+        "student.comment_work_log",
+        "student.select_attendance_direction",
     }
     if request.endpoint not in allowed:
         flash(
@@ -186,6 +196,8 @@ def dashboard():
         residence_state=expiry_state(profile.residence_expiry) if profile else None,
         permit_state=expiry_state(profile.work_permit_expiry) if profile else None,
         locations=locations,
+        punch_logs=active_punch_logs(current_user.id),
+        pending_directions=pending_punch_directions(profile),
         locations_data=[
             {"id": item.id, "code": item.code, "name": item.name, "nameEn": item.name_en, "color": item.color}
             for item in locations
@@ -837,3 +849,119 @@ def monthly_hours_api():
             "hourly_wage": hourly_wage,
         }
     )
+
+
+@bp.get("/work-logs")
+@role_required(Role.STUDENT)
+def work_logs_page():
+    query = request.args.get("q", "").strip().lower()
+    order = request.args.get("order", "desc")
+    start = end = None
+    try:
+        start = date.fromisoformat(request.args.get("start", "")) if request.args.get("start") else None
+        end = date.fromisoformat(request.args.get("end", "")) if request.args.get("end") else None
+        month = request.args.get("month", "")
+        if month:
+            start = date.fromisoformat(f"{month}-01")
+            end = (start.replace(day=28) + timedelta(days=4)).replace(day=1) - timedelta(days=1)
+    except ValueError:
+        start = end = None
+    logs = list_logs(user_id=current_user.id, start=start, end=end)
+    if query:
+        logs = [item for item in logs if query in ((item.title or "") + item.content).lower()]
+    logs.sort(key=lambda item: (item.work_date, item.created_at), reverse=order != "asc")
+    punch_logs = active_punch_logs(current_user.id)
+    punch_log_ids = {item.id for item in punch_logs}
+    drafts = [item for item in logs if item.id not in punch_log_ids
+              and item.status in {WorkLogStatus.DRAFT, WorkLogStatus.NEEDS_REVISION}]
+    submitted = [item for item in logs if item.status != WorkLogStatus.DRAFT]
+    return render_template("student/work_logs.html", logs=submitted, drafts=drafts, today=local_today(), query=query, order=order,
+                           start=start, end=end, month=request.args.get("month", ""),
+                           punch_logs=punch_logs,
+                           pending_directions=pending_punch_directions(current_user.staff_profile),
+                           history_by_log=work_log_history(logs))
+
+
+@bp.post("/work-logs")
+@role_required(Role.STUDENT)
+@schedule_serialized
+def create_work_log():
+    from_home = request.form.get("return_to") == "home"
+    try:
+        content = request.form.get("content", "").strip()
+        if len(content) > 10000:
+            raise ValueError("日誌內容限 10000 字。")
+        log_id = request.form.get("log_id", type=int)
+        item = db.session.get(WorkLog, log_id) if log_id else None
+        if item is not None and item.author_user_id != current_user.id:
+            raise PermissionError("不能修改其他使用者的工作日誌。")
+        if item is not None and item.author_user_id == current_user.id:
+            if item.status not in {WorkLogStatus.DRAFT, WorkLogStatus.NEEDS_REVISION}:
+                raise ValueError("此日誌已送出，不能直接修改。")
+            if item.clock_in_event_id or item.attendance_event_id:
+                version = request.form.get("draft_version")
+                if version is not None and version != item.updated_at.isoformat():
+                    raise ValueError("草稿已在其他頁面更新，請確認最新內容後再儲存。")
+            else:
+                item.work_date = date.fromisoformat(request.form.get("work_date", ""))
+            item.content = content
+            if request.form.get("action") == "submit":
+                submit_punch_log(item, actor_user_id=current_user.id)
+        else:
+            if log_id:
+                raise ValueError("找不到要編輯的日誌。")
+            if not content:
+                raise ValueError("請填寫工作內容。")
+            item = create_log(actor_user_id=current_user.id, work_date=date.fromisoformat(request.form.get("work_date", "")),
+                              content=content, log_type=WorkLogType.STUDENT_SHIFT)
+            if request.form.get("action") == "submit":
+                submit_punch_log(item, actor_user_id=current_user.id)
+        db.session.commit(); flash("日誌已送出。" if item.status == WorkLogStatus.SUBMITTED else "草稿已儲存。", "success")
+    except (ValueError, TypeError, PermissionError) as exc:
+        db.session.rollback(); flash(str(exc), "danger")
+    return redirect(url_for("student.dashboard", _anchor="punch-logs") if from_home else url_for("student.work_logs_page"))
+
+
+@bp.post("/work-logs/<int:log_id>/submit")
+@role_required(Role.STUDENT)
+@schedule_serialized
+def submit_work_log(log_id: int):
+    item = db.session.get(WorkLog, log_id)
+    if item is None or item.author_user_id != current_user.id:
+        return ("Not found", 404)
+    try:
+        if not item.content.strip():
+            raise ValueError("請先填寫工作內容。")
+        submit_punch_log(item, actor_user_id=current_user.id); db.session.commit(); flash("日誌已送出。", "success")
+    except (ValueError, PermissionError) as exc:
+        db.session.rollback(); flash(str(exc), "danger")
+    return redirect(url_for("student.work_logs_page"))
+
+
+@bp.post("/work-logs/<int:log_id>/delete")
+@role_required(Role.STUDENT)
+@schedule_serialized
+def delete_work_log(log_id: int):
+    item = db.session.get(WorkLog, log_id)
+    if item is None or item.author_user_id != current_user.id:
+        return ("Not found", 404)
+    try:
+        delete_unreviewed_log(item, actor_user_id=current_user.id)
+        db.session.commit(); flash("日誌已刪除。 / Log deleted.", "success")
+    except (ValueError, PermissionError) as exc:
+        db.session.rollback(); flash(str(exc), "danger")
+    return redirect(url_for("student.work_logs_page"))
+
+
+@bp.post("/work-logs/<int:log_id>/comments")
+@role_required(Role.STUDENT)
+def comment_work_log(log_id: int):
+    item = db.session.get(WorkLog, log_id)
+    if item is None or item.author_user_id != current_user.id:
+        return ("Not found", 404)
+    try:
+        add_comment(item, actor_user_id=current_user.id, body=request.form.get("body", ""), internal=False)
+        db.session.commit(); flash("備註已新增。", "success")
+    except ValueError as exc:
+        db.session.rollback(); flash(str(exc), "danger")
+    return redirect(url_for("student.work_logs_page"))

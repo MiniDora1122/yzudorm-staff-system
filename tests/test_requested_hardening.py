@@ -160,7 +160,7 @@ def test_device_offline_alert_has_its_own_schedule(client, app, monkeypatch):
         assert health.offline_attendance_devices() == [device]
 
 
-def test_offline_notification_uses_taipei_time_on_every_page(client, app, monkeypatch):
+def test_offline_notification_uses_taipei_time_on_dashboard(client, app, monkeypatch):
     import app.services.health as health
 
     setup_attendance(app)
@@ -172,7 +172,7 @@ def test_offline_notification_uses_taipei_time_on_every_page(client, app, monkey
         db.session.commit()
     monkeypatch.setattr(health, "utc_now", lambda: datetime(2026, 8, 23, 16, 20, tzinfo=timezone.utc))
     login(client)
-    assert client.get("/admin/schedule").status_code == 200
+    assert client.get("/admin/").status_code == 200
     with app.app_context():
         notification = db.session.scalar(db.select(Notification).where(Notification.category == "ATTENDANCE_DEVICE"))
         assert "2026-08-23 23:59:58" in notification.message_zh

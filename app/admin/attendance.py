@@ -1,7 +1,7 @@
 # Copyright (c) 2026 Tay Yang Long. All Rights Reserved. Designed & Developed by Tay Yang Long.
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from io import BytesIO
 import ipaddress
@@ -16,12 +16,14 @@ from . import bp
 from ..decorators import role_required
 from ..extensions import db
 from ..models import (
+    AttendanceAdjustment,
     AttendanceDevice,
     AttendanceDirection,
     AttendanceEvent,
     AttendancePolicy,
     AttendanceStatus,
     CardStatus,
+    PunchStep,
     Role,
     Shift,
     ShiftPublicationStatus,
@@ -29,23 +31,32 @@ from ..models import (
     ShiftType,
     StaffCard,
     StaffProfile,
+    StaffType,
     User,
     WorkLocation,
     utc_now,
 )
 from ..services.attendance import (
     AttendanceError,
+    bind_punch_log,
     card_uid_hash,
     create_provisioning_package,
     calculated_hours_for_shifts,
     new_enrollment,
     normalize_uid,
     policy,
+    punch_log,
     review_event,
     reconcile_shift_hours,
 )
+from ..services.attendance_corrections import (
+    check_correction_period, correct_punch, correction_time, create_one_off_shift,
+    mark_reconciliation_for_review,
+)
+from ..services.attendance_records import attendance_records
 from ..services.audit import add_audit
 from ..services.scheduling import SchedulingConflict, create_shift, schedule_serialized
+from ..services.periods import ensure_month_open
 from ..time_utils import local_date_utc_bounds, local_today
 
 
@@ -73,25 +84,11 @@ def attendance_page():
             flash("查詢區間格式錯誤、結束時間早於開始時間，或超過一年。", "danger")
             query_mode = "day"
             range_start_value, range_end_value = f"{day.isoformat()}T00:00", f"{day.isoformat()}T23:59"
-    end_filter = AttendanceEvent.occurred_at <= end if query_mode == "range" else AttendanceEvent.occurred_at < end
-    event_statement = (
-        db.select(AttendanceEvent)
-        .options(
-            joinedload(AttendanceEvent.staff),
-            joinedload(AttendanceEvent.device).joinedload(AttendanceDevice.location),
-            joinedload(AttendanceEvent.shift).joinedload(Shift.shift_type),
-            joinedload(AttendanceEvent.reviewer),
-        )
-        .where(AttendanceEvent.occurred_at >= start, end_filter)
-        .order_by(AttendanceEvent.occurred_at.desc())
-    )
-    event_pagination = db.paginate(
-        event_statement,
+    records, event_pagination = attendance_records(
         page=max(1, request.args.get("page", 1, type=int)),
-        per_page=100,
-        error_out=False,
+        start=start, end=end, inclusive_end=query_mode == "range",
     )
-    events = event_pagination.items
+    events = [event for record in records for event in record["events"]]
     day_shifts = db.session.scalars(
         db.select(Shift)
         .options(
@@ -108,6 +105,35 @@ def attendance_page():
         .order_by(ShiftType.start_time, Shift.staff_id)
     ).all()
     calculated_hours = calculated_hours_for_shifts(day_shifts)
+    displayed_shifts = {shift.id: shift for shift in day_shifts}
+    if query_mode == "range":
+        displayed_shifts.update(
+            (event.shift.id, event.shift) for event in events
+            if event.shift and event.shift.status == ShiftStatus.SCHEDULED
+            and event.shift.publication_status == ShiftPublicationStatus.PUBLISHED
+        )
+    one_off_shifts = [shift for shift in displayed_shifts.values()
+                      if shift.shift_type.is_one_off and shift.staff.staff_type == StaffType.STUDENT]
+    missing_punches = []
+    if one_off_shifts:
+        valid_punches = (
+            db.select(AttendanceEvent.shift_id, AttendanceEvent.direction)
+            .join(Shift, AttendanceEvent.shift_id == Shift.id)
+            .where(
+                AttendanceEvent.shift_id.in_([shift.id for shift in one_off_shifts]),
+                AttendanceEvent.staff_id == Shift.staff_id,
+                AttendanceEvent.status.notin_({AttendanceStatus.DUPLICATE, AttendanceStatus.REJECTED}),
+            )
+        )
+        adjustments = valid_punches.with_only_columns(AttendanceEvent.shift_id, AttendanceAdjustment.direction).join(
+            AttendanceAdjustment, AttendanceAdjustment.event_id == AttendanceEvent.id
+        )
+        directions = set(db.session.execute(valid_punches.union(adjustments)).tuples())
+        for shift in one_off_shifts:
+            has_in = (shift.id, AttendanceDirection.IN) in directions
+            has_out = (shift.id, AttendanceDirection.OUT) in directions
+            if has_in != has_out:
+                missing_punches.append((shift, "clock_out" if has_in else "clock_in"))
     review_statuses = {
         AttendanceStatus.LATE_PENDING_REVIEW,
         AttendanceStatus.MISSING_CLOCK_IN,
@@ -131,13 +157,14 @@ def attendance_page():
     )
     pending_events = pending_pagination.items
     tz = ZoneInfo(current_app.config["APP_TIMEZONE"])
+    visible_events = {event.id: event for event in events + pending_events}
     event_dates = {
-        event.id: (event.occurred_at.replace(tzinfo=timezone.utc) if event.occurred_at.tzinfo is None else event.occurred_at).astimezone(tz).date()
-        for event in pending_events
+        event.id: (event.effective_time.replace(tzinfo=timezone.utc) if event.effective_time.tzinfo is None else event.effective_time).astimezone(tz).date()
+        for event in visible_events.values()
     }
-    staff_ids = {event.staff_id for event in pending_events if event.staff_id}
-    candidate_shifts: dict[int, list[Shift]] = {event.id: [] for event in pending_events}
-    if pending_events and staff_ids:
+    staff_ids = {event.staff_id for event in visible_events.values() if event.staff_id}
+    candidate_shifts: dict[int, list[Shift]] = {event_id: [] for event_id in visible_events}
+    if event_dates and staff_ids:
         first_day = min(event_dates.values()) - timedelta(days=1)
         last_day = max(event_dates.values()) + timedelta(days=1)
         possible = db.session.scalars(
@@ -152,16 +179,16 @@ def attendance_page():
             )
             .order_by(Shift.shift_date, ShiftType.start_time)
         ).all()
-        for event in pending_events:
+        for event in visible_events.values():
             candidate_shifts[event.id] = [
                 shift for shift in possible
                 if shift.staff_id == event.staff_id
-                and shift.shift_type.location_id == event.device.location_id
+                and shift.shift_type.location_id == event.location.id
                 and abs((shift.shift_date - event_dates[event.id]).days) <= 1
             ]
     return render_template(
         "admin/attendance.html",
-        events=events,
+        records=records,
         event_pagination=event_pagination,
         pending_events=pending_events,
         pending_pagination=pending_pagination,
@@ -178,16 +205,25 @@ def attendance_page():
         range_start=range_start_value,
         range_end=range_end_value,
         day_shifts=day_shifts,
+        missing_punches=missing_punches,
         calculated_hours=calculated_hours,
         review_statuses=review_statuses,
+        correction_students=db.session.scalars(db.select(StaffProfile).join(StaffProfile.user)
+            .where(StaffProfile.staff_type == StaffType.STUDENT, User.is_active.is_(True))
+            .order_by(StaffProfile.name)).all(),
+        correction_locations=db.session.scalars(db.select(WorkLocation)
+            .where(WorkLocation.is_active.is_(True)).order_by(WorkLocation.display_order)).all(),
     )
 
 
 @bp.post("/attendance/shifts/<int:shift_id>/reconcile")
 @role_required(Role.ADMIN)
+@schedule_serialized
 def reconcile_attendance_shift(shift_id: int):
     shift = db.get_or_404(Shift, shift_id)
     try:
+        if shift.status != ShiftStatus.SCHEDULED or shift.publication_status != ShiftPublicationStatus.PUBLISHED:
+            raise AttendanceError("SHIFT_NOT_PUBLISHED", "只能核對有效的正式排班。")
         reconcile_shift_hours(
             shift,
             payable_hours=Decimal(request.form.get("payable_hours", "")),
@@ -195,9 +231,9 @@ def reconcile_attendance_shift(shift_id: int):
             actor_user_id=current_user.id,
         )
         flash("計薪時數已完成核對，薪資報表會立即採用此數值。 / Payable hours reconciled.", "success")
-    except (AttendanceError, InvalidOperation) as exc:
+    except (ValueError, InvalidOperation) as exc:
         db.session.rollback()
-        flash(getattr(exc, "message", "計薪時數格式錯誤。 / Invalid payable hours."), "danger")
+        flash(str(exc) if isinstance(exc, ValueError) else "計薪時數格式錯誤。", "danger")
     return redirect(url_for("admin.attendance_page", date=request.form.get("date", shift.shift_date.isoformat())))
 
 
@@ -544,28 +580,95 @@ def update_attendance_policy():
     return redirect(_settings_url("policy"))
 
 
+def _one_off(staff: StaffProfile, location: WorkLocation, note: str) -> Shift:
+    if not note:
+        raise AttendanceError("CORRECTION_REASON_REQUIRED", "請填寫建立單次排班的原因。")
+    try:
+        day = date.fromisoformat(request.form.get("one_off_date", ""))
+        start = time.fromisoformat(request.form.get("one_off_start", ""))
+        end = time.fromisoformat(request.form.get("one_off_end", ""))
+    except ValueError as exc:
+        raise AttendanceError("INVALID_ONE_OFF", "請填寫單次排班日期及起訖時間。") from exc
+    return create_one_off_shift(
+        staff=staff, location=location, day=day, start=start, end=end,
+        actor_id=current_user.id, reason=note, allow_location_overlap=request.form.get("allow_location_overlap") == "yes",
+    )
+
+
+@bp.post("/attendance/corrections", defaults={"event_id": None})
+@bp.post("/attendance/corrections/<int:event_id>")
+@role_required(Role.ADMIN)
+@schedule_serialized
+def correct_attendance(event_id):
+    event = db.get_or_404(AttendanceEvent, event_id) if event_id is not None else None
+    try:
+        note = request.form.get("reason", "").strip()
+        if not 1 <= len(note) <= 1000:
+            raise AttendanceError("CORRECTION_REASON_REQUIRED", "請填寫 1 至 1000 字的補正原因。")
+        if event:
+            check_correction_period(event)
+        if request.form.get("create_one_off") == "yes":
+            staff = event.staff if event else db.session.get(StaffProfile, request.form.get("staff_id", type=int))
+            location = event.location if event else db.session.get(WorkLocation, request.form.get("location_id", type=int))
+            if not staff or not location or not staff.user.is_active or staff.staff_type != StaffType.STUDENT:
+                raise AttendanceError("INVALID_ONE_OFF", "請選擇有效的工讀生及地點。")
+            shift = _one_off(staff, location, note)
+        else:
+            shift_id = request.form.get("shift_id", type=int) or (event.shift_id if event else None)
+            shift = db.session.get(Shift, shift_id) if shift_id else None
+        if shift is None:
+            raise AttendanceError("SHIFT_REQUIRED", "請選擇正式排班，或建立單次排班。")
+        if event:
+            direction = AttendanceDirection(request.form.get("direction", ""))
+            punches = [(direction, correction_time(request.form.get("punch_at", "")))]
+        else:
+            punches = [(direction, correction_time(request.form[field])) for direction, field in (
+                (AttendanceDirection.IN, "clock_in"), (AttendanceDirection.OUT, "clock_out"),
+            ) if request.form.get(field)]
+            if not punches:
+                raise AttendanceError("TIME_REQUIRED", "請輸入至少一張卡的日期與時間。")
+        for direction, timestamp in punches:
+            correct_punch(event=event, shift=shift, direction=direction, timestamp=timestamp,
+                          reason=note, actor_id=current_user.id)
+        db.session.commit()
+        flash("打卡已補正。需要填寫日誌的下班卡會顯示在學生頁面。", "success")
+    except ValueError as exc:
+        db.session.rollback()
+        flash(str(exc), "danger")
+    return redirect(url_for("admin.attendance_page", date=request.form.get("date") or local_today().isoformat()))
+
+
 @bp.post("/attendance/events/<int:event_id>/review")
 @role_required(Role.ADMIN)
 @schedule_serialized
 def review_attendance_event(event_id: int):
     event = db.get_or_404(AttendanceEvent, event_id)
     try:
+        check_correction_period(event)
         decision = request.form.get("decision", "")
         if decision == "APPROVE":
             direction = AttendanceDirection(request.form.get("direction") or event.direction.value)
             if direction == AttendanceDirection.UNKNOWN:
                 raise AttendanceError("DIRECTION_REQUIRED", "核准前請選擇上班卡或下班卡。")
+            if event.direction not in {AttendanceDirection.UNKNOWN, direction}:
+                raise AttendanceError("CORRECTION_REQUIRED", "請使用「更正打卡」變更已確認的卡別。")
+            prior_shift = event.shift
             event.direction = direction
             shift_id = request.form.get("shift_id", type=int)
             create_missing_shift = request.form.get("create_missing_shift") == "yes"
-            if shift_id:
+            if request.form.get("create_one_off") == "yes":
+                if event.staff is None or event.staff.staff_type != StaffType.STUDENT:
+                    raise AttendanceError("INVALID_ONE_OFF", "單次排班須指定工讀生。")
+                note = request.form.get("review_note", "").strip()
+                event.shift = _one_off(event.staff, event.location, note)
+            elif shift_id:
                 shift = db.session.get(Shift, shift_id)
                 if (
                     shift is None
                     or shift.staff_id != event.staff_id
                     or shift.status != ShiftStatus.SCHEDULED
                     or shift.publication_status != ShiftPublicationStatus.PUBLISHED
-                    or shift.shift_type.location_id != event.device.location_id
+                    or shift.shift_type.location_id != event.location.id
                 ):
                     raise AttendanceError("INVALID_SHIFT", "選擇的排班不屬於此學生或打卡地點。")
                 event.shift = shift
@@ -575,7 +678,7 @@ def review_attendance_event(event_id: int):
                     event.staff is None
                     or shift_type is None
                     or not shift_type.is_active
-                    or shift_type.location_id != event.device.location_id
+                    or shift_type.location_id != event.location.id
                 ):
                     raise AttendanceError("INVALID_NEW_SHIFT", "請選擇與打卡地點相符的有效班別。")
                 shift = create_shift(
@@ -596,12 +699,48 @@ def review_attendance_event(event_id: int):
                     "SHIFT_CONFIRMATION_REQUIRED",
                     "請選擇既有排班、建立補登排班，或明確確認此打卡不對應排班。",
                 )
+            if event.shift:
+                ensure_month_open(event.shift.shift_date)
+                db.session.flush()
+                log = punch_log(event)
+                pair = (log.clock_in_event if direction == AttendanceDirection.OUT else log.attendance_event) if log else None
+                if event.shift is not prior_shift:
+                    for item in (event, pair):
+                        if item is None:
+                            continue
+                        if item is pair:
+                            check_correction_period(pair)
+                        existing = db.session.scalar(db.select(AttendanceEvent.id).where(
+                            AttendanceEvent.shift_id == event.shift.id,
+                            AttendanceEvent.staff_id == event.staff_id,
+                            AttendanceEvent.id != item.id,
+                            AttendanceEvent.direction == item.direction,
+                            AttendanceEvent.status.notin_({AttendanceStatus.DUPLICATE, AttendanceStatus.REJECTED}),
+                        ).limit(1))
+                        if existing:
+                            raise AttendanceError("DUPLICATE_DIRECTION", "此班已有同卡別的打卡，請先確認紀錄。")
+                    if pair:
+                        mark_reconciliation_for_review(pair.shift)
+                        add_audit(current_user.id, "ATTENDANCE_SHIFT_CORRECTED", "AttendanceEvent", pair.id,
+                                  "審核出勤時同步配對同一次出勤的打卡",
+                                  changes={"before": {"shift_id": pair.shift_id}, "after": {"shift_id": event.shift.id}})
+                        pair.shift = event.shift
+                    add_audit(current_user.id, "ATTENDANCE_SHIFT_CORRECTED", "AttendanceEvent", event.id,
+                              "審核出勤時確認正式排班",
+                              changes={"before": {"shift_id": prior_shift.id if prior_shift else None},
+                                       "after": {"shift_id": event.shift.id}})
+            if event.punch_step == PunchStep.DIRECTION or (event.punch_step is None and prior_shift is None):
+                event.punch_step = PunchStep.WORK_LOG if direction == AttendanceDirection.OUT else PunchStep.COMPLETE
+            if event.punch_step is not None:
+                bind_punch_log(event)
+            mark_reconciliation_for_review(prior_shift)
+            mark_reconciliation_for_review(event.shift)
         review_event(
             event, decision=decision,
             note=request.form.get("review_note", ""), actor_user_id=current_user.id,
         )
         flash("出勤異常已完成審核。 / Attendance exception reviewed.", "success")
-    except (AttendanceError, SchedulingConflict, ValueError) as exc:
+    except ValueError as exc:
         db.session.rollback()
         flash(getattr(exc, "message", str(exc)), "danger")
     return redirect(url_for("admin.attendance_page", date=request.form.get("date", "")))

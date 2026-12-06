@@ -2,10 +2,11 @@
 from __future__ import annotations
 
 from flask import current_app, jsonify, request
+from itsdangerous import BadData, URLSafeTimedSerializer
 
 from . import bp
 from ..extensions import db
-from ..models import AttendanceEvent, AttendanceMethod
+from ..models import AttendanceDirection, AttendanceEvent, AttendanceMethod, PunchStep, WorkLogStatus
 from ..services.attendance import (
     AttendanceError,
     activate_device,
@@ -16,9 +17,13 @@ from ..services.attendance import (
     event_json,
     identify_account,
     identify_card,
+    punch_log,
+    select_punch_direction,
+    submit_punch_log,
     submit_reason,
     verify_device_request,
 )
+from ..services.scheduling import schedule_serialized
 
 
 def error(exc: AttendanceError, context=None):
@@ -41,6 +46,19 @@ def success(payload: dict, context=None, status=200):
     if context is not None:
         return jsonify(encrypt_device_response(context, payload, status)), status
     return jsonify(payload), status
+
+
+def punch_response(event, device, *, interactive=True):
+    result = event_json(event)
+    if interactive and event.punch_step in {PunchStep.DIRECTION, PunchStep.WORK_LOG}:
+        result["step_token"] = URLSafeTimedSerializer(current_app.secret_key, salt="attendance-punch-step").dumps(
+            [event.event_uuid, device.id, event.staff_id]
+        )
+        if event.punch_step == PunchStep.WORK_LOG:
+            log = punch_log(event)
+            result["draft"] = log.content
+            result["draft_version"] = log.updated_at.isoformat()
+    return result
 
 
 @bp.post("/enroll")
@@ -80,6 +98,7 @@ def activate():
 
 
 @bp.post("/punch")
+@schedule_serialized
 def punch():
     context = None
     try:
@@ -95,10 +114,53 @@ def punch():
         else:
             raise AttendanceError("INVALID_METHOD", "打卡驗證方式不正確。")
         event = create_event(device=device, profile=profile, card=card, payload=payload)
-        return success(event_json(event), context)
+        return success(punch_response(event, device, interactive=not payload.get("offline")), context)
     except (AttendanceError, ValueError) as exc:
         if not isinstance(exc, AttendanceError):
             exc = AttendanceError("INVALID_REQUEST", "打卡資料格式錯誤。")
+        return error(exc, context)
+
+
+@bp.post("/events/<event_uuid>/step")
+@schedule_serialized
+def punch_step(event_uuid: str):
+    context = None
+    try:
+        context, payload = device_request()
+        device = context.device if context else verify_device_request(request.get_data(cache=True), path=request.path)
+        event = db.session.scalar(db.select(AttendanceEvent).where(
+            AttendanceEvent.event_uuid == event_uuid,
+        ))
+        try:
+            identity = URLSafeTimedSerializer(current_app.secret_key, salt="attendance-punch-step").loads(
+                str(payload.get("step_token", "")), max_age=600
+            )
+        except BadData:
+            identity = None
+        if (event is None or event.staff is None or not event.staff.user.is_active
+                or identity != [event_uuid, device.id, event.staff_id] or event.location.id != device.location_id):
+            raise AttendanceError("STEP_EXPIRED", "打卡操作已逾時，請至「我的出勤」繼續處理。", 403)
+        if payload.get("direction") is not None:
+            event = select_punch_direction(event, AttendanceDirection(payload["direction"]))
+        elif event.direction == AttendanceDirection.OUT and event.punch_step in {PunchStep.WORK_LOG, PunchStep.COMPLETE}:
+            if event.punch_step == PunchStep.WORK_LOG:
+                log = punch_log(event)
+                if not log or log.status != WorkLogStatus.DRAFT:
+                    raise AttendanceError("LOG_NOT_EDITABLE", "此工作日誌目前無法提交。", 409)
+                if payload.get("draft_version") != log.updated_at.isoformat():
+                    raise AttendanceError("DRAFT_CHANGED", "草稿已在其他頁面更新，請至「我的工作日誌」確認後送出。", 409)
+                content = payload.get("content")
+                if not isinstance(content, str):
+                    raise AttendanceError("WORK_LOG_REQUIRED", "請輸入工作日誌。")
+                log.content = content.strip()
+                submit_punch_log(log, actor_user_id=event.staff.user_id)
+        else:
+            raise AttendanceError("STEP_NOT_ALLOWED", "此打卡目前無法提交日誌。", 409)
+        db.session.commit()
+        return success(punch_response(event, device), context)
+    except (ValueError, PermissionError) as exc:
+        if not isinstance(exc, AttendanceError):
+            exc = AttendanceError("INVALID_STEP", str(exc))
         return error(exc, context)
 
 
@@ -133,6 +195,11 @@ def health():
     try:
         context, _payload = device_request()
         device = context.device if context else verify_device_request(request.get_data(cache=True), path=request.path)
+        payload = _payload if context else request.get_json(silent=True)
+        counts = payload.get("queue") if isinstance(payload, dict) else None
+        if isinstance(counts, dict) and all(type(counts.get(key)) is int and 0 <= counts[key] <= 2147483647
+                                            for key in ("pending", "rejected", "unreadable")):
+            device.queue_status = {key: counts[key] for key in ("pending", "rejected", "unreadable")}
         db.session.commit()
         return success({"status": "ok", "device": device.device_code, "device_name": device.name, "location": device.location.name}, context)
     except AttendanceError as exc:

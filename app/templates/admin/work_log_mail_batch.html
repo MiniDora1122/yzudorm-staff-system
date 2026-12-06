@@ -1,0 +1,56 @@
+{% extends "base.html" %}
+{% block title %}日誌郵件預覽｜宿舍工讀生系統{% endblock %}
+{% block content %}
+<div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+  <h1 class="h2 mb-0">日誌郵件 #{{ batch.id }}</h1>
+  <a class="btn btn-outline-secondary" href="{{ url_for('admin.work_log_mail_page') }}">返回昨日日誌寄送</a>
+</div>
+<section class="card app-card"><div class="card-body">
+  <p><strong>{{ batch.work_date }} · {{ statuses[batch.status] }}</strong>{% if batch.result %}　{{ batch.result }}{% endif %}</p>
+  {% if batch.accepted_at %}<p>Outlook 接受／確認時間 {{ batch.accepted_at | localdt }}</p>{% endif %}
+  {% if batch.approved_by %}<p>確認寄送的管理員 ID {{ batch.approved_by }}</p>{% endif %}
+  {% if batch.status == 'UNKNOWN' %}<div class="alert alert-warning">請先用 Outlook 寄件備份核對是否已寄出，再更新狀態。</div>{% endif %}
+  {% if batch.snapshot %}
+  <dl class="mb-3">
+    <dt>寄件信箱</dt><dd class="text-break">{{ batch.snapshot.sender }}</dd>
+    {% for field, label in [('to', '收件人 To'), ('cc', '副本 Cc'), ('bcc', '密件副本 Bcc')] %}
+    <dt>{{ label }}</dt><dd class="text-break">{{ batch.snapshot.recipients[field] | join('、') or '—' }}</dd>
+    {% endfor %}
+    <dt>主旨</dt><dd>{{ batch.snapshot.subject }}</dd>
+  </dl>
+  {% if outlook_url %}
+  <div class="mb-3">
+    <a id="work-log-open-outlook" class="btn btn-outline-primary" href="{{ outlook_url }}" target="_blank" rel="noopener noreferrer">複製內文並開啟 Outlook</a>
+    <p class="small text-secondary mt-2 mb-0">Outlook 開啟後，將表格貼到內文，確認使用正確的元智信箱，再按寄出。{% if batch.snapshot.recipients.bcc %}請手動把上方的密件副本地址填入 Outlook 的 Bcc 欄。{% endif %}</p>
+    <p class="small mb-0" id="work-log-copy-status" role="status"></p>
+  </div>
+  {% endif %}
+  <div id="work-log-mail-content" class="border rounded p-2 mb-3" aria-label="Email 內文預覽">
+    {% with digest=batch.snapshot %}{% include "emails/work_log_digest.html" %}{% endwith %}
+  </div>
+  {% endif %}
+  <form method="post" class="d-flex flex-wrap gap-2">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <input type="hidden" name="revision" value="{{ batch.revision }}">
+    {% if live and batch.snapshot and batch.status in ['DRAFT', 'PENDING', 'FAILED'] %}
+    <button class="btn btn-primary" name="action" value="send" data-confirm-action="確定依預覽的內容及收件名單寄出？">{{ '核准並寄送' if batch.status == 'PENDING' else '確認寄出' }}</button>
+    {% endif %}
+    {% if live and batch.scheduled_date and batch.status in ['PENDING', 'FAILED', 'SKIPPED', 'CANCELED'] %}
+    <button class="btn btn-outline-primary" name="action" value="refresh" data-confirm-action="確定依最新日誌及排程設定更新預覽？">更新待審預覽</button>
+    {% endif %}
+    {% if batch.status in ['DRAFT', 'PENDING', 'FAILED', 'READY'] %}
+    <button class="btn btn-outline-secondary" name="action" value="cancel" data-confirm-action="確定取消此批次？">取消批次</button>
+    {% endif %}
+    {% if batch.status == 'UNKNOWN' %}
+    <button class="btn btn-outline-primary" name="action" value="confirmed" data-confirm-action="已在 Outlook 寄件備份核對本封郵件？">確認已寄出</button>
+    {% if live %}
+    <button class="btn btn-outline-danger" name="action" value="confirmed_failure" data-confirm-action="已核對 Outlook 寄件備份並確認此信未寄出？">確認未寄出</button>
+    {% endif %}
+    {% endif %}
+  </form>
+</div></section>
+{% endblock %}
+{% block scripts %}
+<script src="{{ url_for('static', filename='js/requests.js') }}"></script>
+{% if outlook_url %}<script src="{{ url_for('static', filename='js/work_log_outlook.js') }}"></script>{% endif %}
+{% endblock %}

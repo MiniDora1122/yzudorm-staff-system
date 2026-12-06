@@ -1,0 +1,37 @@
+{% if punch_logs or pending_directions %}
+<section class="card app-card shadow-sm mb-4" id="punch-logs">
+  <div class="card-body">
+    <h2 class="h5 fw-bold">本次工作日誌 <small class="bilingual-english">Current work log</small></h2>
+    {% for punch in pending_directions %}
+    <form method="post" action="{{ url_for('student.select_attendance_direction', event_id=punch.id) }}" class="border-top pt-3 mt-3">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <p>{{ punch.occurred_at|localdt }} · {{ punch.location.name }} · 請確認卡別</p>
+      <div class="d-flex flex-wrap gap-2">
+        <button class="btn btn-outline-primary" name="direction" value="IN">上班卡</button>
+        <button class="btn btn-outline-primary" name="direction" value="OUT">下班卡</button>
+      </div>
+    </form>
+    {% endfor %}
+    {% for log in punch_logs %}
+    <form method="post" action="{{ url_for('student.create_work_log') }}" class="border-top pt-3 mt-3">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <input type="hidden" name="log_id" value="{{ log.id }}">
+      <input type="hidden" name="draft_version" value="{{ log.updated_at.isoformat() }}">
+      <input type="hidden" name="return_to" value="{{ 'home' if request.endpoint == 'student.dashboard' else '' }}">
+      <div class="mb-2">
+        <strong>{{ log.work_date }} · {{ log.location }}{% if log.shift %} · {{ log.shift.shift_type.name }}{% endif %}</strong>
+        <span class="badge text-bg-{{ 'warning' if log.attendance_event else 'primary' }}">{{ '下班待完成' if log.attendance_event else '工作中' }}</span>
+      </div>
+      {% if log.clock_in_event %}<div>上班 {{ log.clock_in_event.effective_time|localdt }}</div>{% endif %}
+      {% if log.attendance_event %}<div>下班 {{ log.attendance_event.effective_time|localdt }}，送出日誌後完成</div>{% endif %}
+      <label class="form-label mt-2" for="punch-content-{{ log.id }}">工作內容</label>
+      <textarea class="form-control" id="punch-content-{{ log.id }}" name="content" rows="4" maxlength="10000">{{ log.content }}</textarea>
+      <div class="d-flex flex-wrap gap-2 mt-2">
+        <button class="btn btn-outline-primary" name="action" value="draft">儲存草稿</button>
+        {% if log.attendance_event %}<button class="btn btn-primary" name="action" value="submit">送出日誌並完成下班</button>{% endif %}
+      </div>
+    </form>
+    {% endfor %}
+  </div>
+</section>
+{% endif %}

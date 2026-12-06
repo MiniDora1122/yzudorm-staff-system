@@ -1,0 +1,92 @@
+{% macro punch_time(event, adjustment) %}
+  {% if event %}
+    <strong>{{ event.effective_time|localdt('%H:%M:%S') }}</strong>
+    <small class="d-block text-secondary">{{ event.effective_time|localdt('%Y-%m-%d') }}{{ ' · 補登' if event.method.value == 'ADMIN' else '' }}</small>
+  {% elif adjustment %}
+    <strong>{{ adjustment.adjusted_at|localdt('%H:%M:%S') }}</strong>
+    <small class="d-block text-secondary">{{ adjustment.adjusted_at|localdt('%Y-%m-%d') }} · 補登</small>
+  {% else %}
+    <span class="text-secondary">尚無紀錄</span>
+  {% endif %}
+{% endmacro %}
+
+{% for record in records %}
+{% set clock_in = record.clock_in or record.adjusted_in %}
+{% set clock_out = record.clock_out or record.adjusted_out %}
+{% set log_pending = record.clock_out and record.clock_out.punch_step and record.clock_out.punch_step.value == 'WORK_LOG' %}
+{% set needs_review = namespace(value=false) %}
+{% for punch in [record.clock_in, record.clock_out] if punch %}
+  {% if punch.status.value not in ['NORMAL', 'REVIEWED'] %}{% set needs_review.value = true %}{% endif %}
+{% endfor %}
+<article class="attendance-record border rounded-3 p-3 mb-3">
+  <div class="row g-2 align-items-start">
+    <div class="col-12 col-lg-4">
+      {% if attendance_admin %}
+      <div><strong>{{ record.staff.name if record.staff else '未知學生' }}</strong>
+        {% if record.staff %}<small class="text-secondary">{{ record.staff.student_number }}</small>{% endif %}
+      </div>
+      {% endif %}
+      <div>{{ record.location.name }}{% if record.shift %} · {{ record.shift.shift_type.name }}{% endif %}</div>
+      {% if record.shift %}
+      <a class="small" href="{{ url_for('admin.schedule', date=record.shift.shift_date) if attendance_admin else url_for('student.dashboard', date=record.shift.shift_date, _anchor='studentScheduleApp') }}">{{ record.shift.shift_date }}｜{{ record.shift.shift_type.start_time.strftime('%H:%M') }}–{{ record.shift.shift_type.end_time.strftime('%H:%M') }}</a>
+      {% else %}
+      <span class="small text-secondary">{{ record.date|localdt('%Y-%m-%d') }} · 未對應排班</span>
+      {% endif %}
+    </div>
+    <div class="col-6 col-lg-2">
+      <span class="small text-secondary d-block">上班</span>
+      {{ punch_time(record.clock_in, record.adjusted_in) }}
+    </div>
+    <div class="col-6 col-lg-2">
+      <span class="small text-secondary d-block">下班</span>
+      {{ punch_time(record.clock_out, record.adjusted_out) }}
+    </div>
+    <div class="col-12 col-lg-4">
+      {% if log_pending %}
+      <span class="badge text-bg-warning">下班待完成</span>
+      {% if not attendance_admin %}<a class="small ms-1" href="{{ url_for('student.work_logs_page', _anchor='punch-logs') }}">填寫工作日誌</a>{% endif %}
+      {% endif %}
+      {% if needs_review.value and (record.shift or (clock_in and clock_out)) %}
+      <span class="badge text-bg-warning">出勤待確認</span>
+      {% endif %}
+      {% if clock_in and clock_out %}
+        {% if not log_pending and not needs_review.value %}<span class="badge text-bg-success">已完成</span>{% endif %}
+      {% elif not record.shift and (clock_in or clock_out or record.events[0].direction.value == 'UNKNOWN') %}
+      <span class="badge text-bg-warning">待配對</span>
+      {% elif clock_out %}
+      <span class="badge text-bg-warning">缺上班卡</span>
+      {% elif clock_in %}
+      <span class="badge text-bg-secondary">尚無下班卡</span>
+      {% else %}
+      <span class="badge text-bg-secondary">{{ {'DUPLICATE':'重複打卡', 'REJECTED':'已拒絕'}.get(record.events[0].status.value, '卡別待確認') }}</span>
+      {% endif %}
+      {% if not clock_in and not clock_out %}
+      <small class="d-block text-secondary mt-1">打卡時間 {{ record.events[0].effective_time|localdt('%H:%M:%S') }}</small>
+      {% endif %}
+    </div>
+  </div>
+  <details class="mt-2">
+    <summary class="small text-primary">{{ '打卡明細與更正' if attendance_admin else '打卡明細與事由' }}</summary>
+    <div class="row g-3 mt-0">
+      {% for event in record.events %}
+      <div class="col-12 col-xl-6">
+        <div class="border rounded p-2 h-100">
+          <div class="small fw-semibold mb-2">
+            {{ {'IN':'上班卡', 'OUT':'下班卡', 'UNKNOWN':'卡別待確認'}[event.direction.value] }}
+            · {{ event.effective_time|localdt('%Y-%m-%d %H:%M:%S') }}
+            · {{ {'CARD':'刷卡', 'ACCOUNT':'帳號打卡', 'ADMIN':'管理員補登'}[event.method.value] }}
+          </div>
+          {% if attendance_admin %}
+          {% include 'admin/_attendance_record_event.html' %}
+          {% else %}
+          {% include 'student/_attendance_record_event.html' %}
+          {% endif %}
+        </div>
+      </div>
+      {% endfor %}
+    </div>
+  </details>
+</article>
+{% else %}
+<p class="text-center text-secondary py-4 mb-0">查無出勤紀錄。</p>
+{% endfor %}

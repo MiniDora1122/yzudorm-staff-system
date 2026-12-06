@@ -1,0 +1,93 @@
+{% extends "base.html" %}
+{% block title %}工作日誌審核 Work Log Review｜宿舍工讀生系統{% endblock %}
+{% block content %}
+{% if page_args.get('log_id') %}<p><a href="{{ url_for('admin.work_logs_page') }}">返回全部日誌 / Back to all logs</a></p>{% endif %}
+<div class="d-flex flex-wrap justify-content-between align-items-end gap-3 mb-4">
+  <div><span class="eyebrow">WORK LOG REVIEW</span><h1 class="h2 fw-bold mt-2 mb-1">工作日誌審核 <small class="bilingual-english">Work log review</small></h1><p class="text-secondary mb-0">只顯示已送出的日誌；可依人員類型、作者、期間、狀態與關鍵字篩選。 <small class="bilingual-english">Filter submitted logs by staff type, author, period, status and keyword.</small></p></div>
+  <div class="d-flex flex-wrap gap-2">
+    <a class="btn btn-primary" href="{{ url_for('admin.work_log_mail_page') }}">昨日日誌寄送</a>
+    <a class="btn btn-outline-primary" href="{{ url_for('admin.export_work_logs', log_id=page_args.get('log_id'), author_id=author_id, log_type=log_type, status=status, q=keyword, period=period, mentioned='1' if mentioned_only else '', start=start.isoformat() if start else '', end=end.isoformat() if end else '') }}">匯出目前結果 <small class="bilingual-english">Export results</small></a>
+  </div>
+</div>
+<div class="alert alert-info d-flex flex-column flex-sm-row justify-content-between gap-2" role="status">
+  <div><strong>提及我的待辦：{{ mentions|length }} 則 / Pending mentions: {{ mentions|length }}</strong>
+    <div class="small">黃色日誌表示有人提及您。回覆、點擊「收到」或日誌結案後，提及提醒即完成；收到不會變更審核狀態。 / Reply, acknowledge or close the log to resolve a mention. Acknowledging does not approve the log.</div>
+  </div>
+  <a class="btn btn-outline-primary align-self-start flex-shrink-0" href="{{ url_for('admin.work_logs_page', mentioned='1') }}">查看所有待回應提及 / View pending mentions</a>
+</div>
+<section class="card app-card border-0 shadow-sm mb-4"><div class="card-body"><form class="row g-2 align-items-end" method="get">
+  <div class="col-md-2"><label class="form-label" for="filter-period">快速期間 <small class="bilingual-english">Period</small></label><select class="form-select" id="filter-period" name="period"><option value="">自訂 / Custom</option><option value="day"{% if period == 'day' %} selected{% endif %}>本日 / Today</option><option value="week"{% if period == 'week' %} selected{% endif %}>本週 / This week</option><option value="month"{% if period == 'month' %} selected{% endif %}>本月 / This month</option></select></div>
+  <div class="col-md-3"><label class="form-label" for="filter-log_type">人員類型 <small class="bilingual-english">Staff type</small></label><select class="form-select" id="filter-log_type" name="log_type"><option value="">全部 / All</option><option value="STUDENT_SHIFT"{% if log_type == 'STUDENT_SHIFT' %} selected{% endif %}>工讀生 / Student</option><option value="DUTY"{% if log_type == 'DUTY' %} selected{% endif %}>值班／保全 / Duty / Security</option></select></div>
+  <div class="col-md-3"><label class="form-label" for="filter-author_id">作者 <small class="bilingual-english">Author</small></label><select class="form-select" id="filter-author_id" name="author_id"><option value="">全部 / All</option>{% for author in authors %}<option value="{{ author.id }}"{% if author_id == author.id %} selected{% endif %}>{{ author.staff_profile.name if author.staff_profile else (author.display_name or author.username) }}{% if author.role.value == 'DUTY_STAFF' %}（值班／保全 / Duty）{% else %}（工讀生 / Student）{% endif %}</option>{% endfor %}</select></div>
+  <div class="col-md-2"><label class="form-label" for="filter-status">審核狀態 <small class="bilingual-english">Review status</small></label><select class="form-select" id="filter-status" name="status"><option value="">全部 / All</option>{% for value, label in [('SUBMITTED','待審核 / Submitted'),('IN_REVIEW','審核中 / In review'),('NEEDS_REVISION','需補充 / Needs revision'),('APPROVED','已核准 / Approved'),('CLOSED','已結案 / Closed'),('VOIDED','已作廢 / Voided')] %}<option value="{{ value }}"{% if status == value %} selected{% endif %}>{{ label }}</option>{% endfor %}</select></div>
+  <div class="col-md-2"><label class="form-label" for="filter-q">關鍵字 <small class="bilingual-english">Keyword</small></label><input class="form-control" id="filter-q" name="q" value="{{ keyword }}" placeholder="內容／姓名 / Content or name"></div>
+  <div class="col-md-2"><label class="form-label" for="filter-start">起始日期 <small class="bilingual-english">From</small></label><input class="form-control" type="date" id="filter-start" name="start" value="{{ start or '' }}"></div>
+  <div class="col-md-2"><label class="form-label" for="filter-end">結束日期 <small class="bilingual-english">To</small></label><input class="form-control" type="date" id="filter-end" name="end" value="{{ end or '' }}"></div>
+  <div class="col-md-4"><div class="form-check"><input class="form-check-input" type="checkbox" name="mentioned" value="1" id="mentionedOnly"{% if mentioned_only %} checked{% endif %}><label class="form-check-label" for="mentionedOnly">只看提及我且待回應的日誌 / My pending mentions</label></div></div>
+  <div class="col-md-2 d-flex gap-2"><button class="btn btn-primary flex-fill">篩選 / Filter</button><a class="btn btn-outline-secondary" href="{{ url_for('admin.work_logs_page') }}">清除 / Clear</a></div>
+</form></div></section>
+{% for log in logs %}
+{% set status_text = {'SUBMITTED':'待審核 / Submitted','IN_REVIEW':'審核中 / In review','NEEDS_REVISION':'需補充 / Needs revision','APPROVED':'已核准 / Approved','CLOSED':'已結案 / Closed','VOIDED':'已作廢 / Voided'}[log.status.value] %}
+{% set mention = mentions.get(log.id) %}
+<article id="work-log-{{ log.id }}" class="card app-card shadow-sm mb-3 work-log-card {{ 'work-log-mentioned' if mention else 'border-0' }}"><div class="card-body">
+{% if mention %}
+<div class="alert alert-warning mb-3">
+  <div class="d-flex flex-wrap justify-content-between align-items-start gap-2">
+    <div><strong><i class="bi bi-at" aria-hidden="true"></i>有人提及您，待回應 / You were mentioned — awaiting response</strong><div class="small mt-1">{{ mention.updated_at|localdt }}</div></div>
+    <form method="post" action="{{ url_for('admin.complete_notification_item', notification_id=mention.id) }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="source" value="work_logs">
+      <button class="btn btn-primary">收到 / Acknowledge</button>
+    </form>
+  </div>
+  <p class="mb-0 mt-2 text-break">{{ mention.message_zh }}</p>
+  <a class="btn btn-sm btn-outline-dark mt-2" href="#comment-{{ log.id }}">回覆此日誌 / Reply to this log</a>
+</div>
+{% endif %}<div class="d-flex flex-wrap justify-content-between gap-2"><div><span class="badge text-bg-{{ 'warning' if log.status.value in ['SUBMITTED','IN_REVIEW','NEEDS_REVISION'] else 'success' if log.status.value in ['APPROVED','CLOSED'] else 'secondary' }}">{{ status_text }}</span><span class="badge text-bg-info ms-2">{{ '工讀生 / Student' if log.log_type.value == 'STUDENT_SHIFT' else '值班／保全 / Duty / Security' }}</span><strong class="ms-2">{{ log.author.staff_profile.name if log.author.staff_profile else (log.author.display_name or log.author.username) }}</strong><div class="small text-secondary">{{ log.work_date }}{% if log.duty_shift %} · {{ log.duty_shift }}{% endif %}{% if log.location %} · {{ log.location }}{% endif %}</div></div></div>
+{% include '_work_log_review_note.html' %}<p class="mt-3" style="white-space:pre-wrap">{{ log.content or '尚未填寫內容 / No content' }}</p>
+{% if log.status.value == 'VOIDED' %}<div class="alert alert-secondary small">作廢原因 / Void reason：{{ log.delete_reason or '未填寫 / Not provided' }}</div>{% endif %}
+{% if log.status.value in ['SUBMITTED','IN_REVIEW','NEEDS_REVISION','APPROVED'] %}
+<div class="row g-3">
+  <div class="col-lg-7">
+    <form method="post" action="{{ url_for('admin.review_work_log', log_id=log.id) }}" class="d-flex flex-wrap gap-2">
+      <input type="hidden" name="version" value="{{ log.updated_at.isoformat() }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <label class="w-100" for="review-note-{{ log.id }}">審核備註（退回時必填） / Review note (required for return)</label>
+      <input id="review-note-{{ log.id }}" class="form-control" name="note" maxlength="1000">
+      {% if log.status.value in ['SUBMITTED','IN_REVIEW','NEEDS_REVISION'] %}
+      <button class="btn btn-primary" name="decision" value="APPROVE_AND_CLOSE" data-confirm-action="確定核准並結案？ / Approve and close?">核准並結案 / Approve &amp; close</button>
+      <button class="btn btn-success" name="decision" value="APPROVE" data-confirm-action="確定核准？ / Approve?">核准 / Approve</button>
+      <button class="btn btn-warning" name="decision" value="RETURN" data-confirm-action="確定退回補充？ / Return for revision?">退回補充 / Return</button>
+      {% endif %}
+      {% if log.status.value == 'APPROVED' %}<button class="btn btn-outline-success" name="decision" value="CLOSE" data-confirm-action="確定結案？ / Close this log?">結案 / Close</button>{% endif %}
+    </form>
+  </div>
+  <div class="col-lg-5">
+    <form method="post" action="{{ url_for('admin.comment_work_log', log_id=log.id) }}" class="d-grid gap-2">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <label for="mention-{{ log.id }}">@ 其他管理員（選填） / Mention another administrator (optional)</label>
+      <select id="mention-{{ log.id }}" class="form-select" name="mention">
+        <option value="">不提及 / No mention</option>
+        {% for administrator in mention_users %}<option value="@{{ administrator.username }}">{{ administrator.staff_profile.name if administrator.staff_profile else (administrator.display_name or administrator.username) }} (@{{ administrator.username }})</option>{% endfor %}
+      </select>
+      <label for="comment-{{ log.id }}">內部備註／回覆 / Internal note or reply</label>
+      <textarea id="comment-{{ log.id }}" class="form-control" name="body" rows="3" maxlength="1900" required placeholder="輸入回覆；也可手動輸入 @帳號 / Reply; you may also type @username"></textarea>
+      <small class="text-secondary">回覆後會完成此日誌對您的提及提醒。再次被提及會重新提醒。 / Replying resolves your mention; a new mention reopens it.</small>
+      <button class="btn btn-outline-primary">送出備註／回覆 / Send note or reply</button>
+    </form>
+  </div>
+</div>
+{% endif %}
+<a class="btn btn-sm btn-outline-secondary mt-3" href="{{ url_for('admin.work_log_history_page', log_id=log.id) }}">查看操作歷程 / View activity history</a>
+{% if log.status.value != 'VOIDED' %}<details class="mt-3"><summary class="small text-danger">作廢日誌（保留稽核歷程） / Void log (keep audit history)</summary><form method="post" action="{{ url_for('admin.void_work_log', log_id=log.id) }}" class="d-flex gap-2 mt-2"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="version" value="{{ log.updated_at.isoformat() }}"><input class="form-control" name="reason" maxlength="500" placeholder="作廢原因 / Void reason" required><button class="btn btn-sm btn-outline-danger" data-confirm-action="確定作廢這篇日誌？ / Void this log?">確認作廢 / Confirm</button></form></details>{% endif %}
+</div></article>
+{% else %}<div class="alert alert-info">{{ '目前沒有符合條件的待回應提及。 / No pending mentions match these filters.' if mentioned_only else '目前沒有符合條件的已送出日誌。 / No submitted logs match the filters.' }}</div>{% endfor %}
+{% if pagination.pages > 1 or pagination.has_prev %}
+<nav class="d-flex align-items-center gap-3" aria-label="工作日誌分頁 / Work log pages">
+  {% if pagination.has_prev %}<a href="{{ url_for('admin.work_logs_page', page=pagination.prev_num, **page_args) }}">上一頁 / Previous</a>{% endif %}
+  <span>{{ pagination.page }} / {{ pagination.pages }}</span>
+  {% if pagination.has_next %}<a href="{{ url_for('admin.work_logs_page', page=pagination.next_num, **page_args) }}">下一頁 / Next</a>{% endif %}
+</nav>
+{% endif %}
+{% endblock %}
+
+{% block scripts %}<script src="{{ url_for('static', filename='js/requests.js') }}"></script>{% endblock %}

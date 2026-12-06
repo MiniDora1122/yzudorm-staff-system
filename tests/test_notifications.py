@@ -4,11 +4,14 @@ from app.models import (
     DocumentPageKind,
     Notification,
     NotificationStatus,
+    Role,
     StaffDocument,
+    User,
 )
 
 from .conftest import login
 from .test_documents import logout, upload_residence
+from app.services.notifications import refresh_notifications_for_user
 
 
 def _submit_residence_document(client, app):
@@ -112,7 +115,7 @@ def test_student_rejected_document_stays_open_until_resubmitted(client, app):
         assert notification.status == NotificationStatus.COMPLETED
 
 
-def test_notification_reconciliation_runs_on_every_page(client, monkeypatch):
+def test_notification_reconciliation_runs_on_dashboard_and_notification_center(client, monkeypatch):
     import app.services.notifications as notifications
 
     calls = 0
@@ -126,6 +129,37 @@ def test_notification_reconciliation_runs_on_every_page(client, monkeypatch):
     monkeypatch.setattr(notifications, "sync_admin_notifications", counted_sync)
     login(client)
     client.get("/admin/")
+    assert calls == 1
     client.get("/admin/schedule")
+    assert calls == 1
     client.get("/admin/notifications")
-    assert calls == 3
+    assert calls == 2
+
+
+def test_background_notification_refresh_builds_relative_links(app):
+    with app.app_context():
+        admin = db.session.scalar(db.select(User).where(User.role == Role.ADMIN))
+        assert refresh_notifications_for_user(admin) is True
+
+
+def test_admin_can_acknowledge_personal_mention_notification(client, app):
+    with app.app_context():
+        item = Notification(
+            notification_key="WORK_LOG_MENTION:999:1",
+            recipient_user_id=1,
+            category="WORK_LOG_MENTION",
+            severity="INFO",
+            title_zh="您被工作日誌提及",
+            title_en="You were mentioned in a work log",
+            message_zh="請確認日誌內容。",
+            message_en="Please review the work log.",
+            target_url="/admin/work-logs",
+        )
+        db.session.add(item)
+        db.session.commit()
+        notification_id = item.id
+    login(client)
+    response = client.post(f"/admin/notifications/{notification_id}/complete")
+    assert response.status_code in {302, 303}
+    with app.app_context():
+        assert db.session.get(Notification, notification_id).status == NotificationStatus.COMPLETED

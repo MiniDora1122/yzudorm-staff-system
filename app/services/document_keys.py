@@ -1,9 +1,9 @@
 # Copyright (c) 2026 Tay Yang Long. All Rights Reserved. Designed & Developed by Tay Yang Long.
 from __future__ import annotations
 
-import os
 import base64
 import hashlib
+import os
 from pathlib import Path
 
 from cryptography.fernet import Fernet
@@ -58,9 +58,10 @@ def ensure_document_encryption_key(app) -> dict:
     if configured_key is None and existing is None and (primary_invalid or backup_invalid):
         raise RuntimeError("文件主金鑰與備份皆無法使用，為避免產生新金鑰覆蓋舊資料，系統已停止啟動。")
 
-    legacy_files = list(Path(app.config["DOCUMENT_STORAGE_DIR"]).glob("**/*.bin"))
     legacy_key = None
-    if existing is None and configured_key is None and legacy_files:
+    if existing is None and configured_key is None and next(
+        Path(app.config["DOCUMENT_STORAGE_DIR"]).rglob("*.bin"), None
+    ) is not None:
         secret = str(app.config["SECRET_KEY"]).encode("utf-8")
         legacy_key = base64.urlsafe_b64encode(hashlib.sha256(b"staff-document:" + secret).digest())
     key = configured_key or existing or legacy_key or Fernet.generate_key()
