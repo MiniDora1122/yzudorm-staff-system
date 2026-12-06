@@ -73,7 +73,7 @@ try {
     & git fetch $Remote $Branch
     if ($LASTEXITCODE -ne 0) { throw "git fetch failed." }
 
-    & git merge --ff-only "$Remote/$Branch"
+    & git merge --ff-only --no-overwrite-ignore FETCH_HEAD
     if ($LASTEXITCODE -ne 0) { throw "Fast-forward merge failed." }
 
     & $python -m pip install -r requirements.txt

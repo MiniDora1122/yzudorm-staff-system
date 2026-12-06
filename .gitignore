@@ -1,7 +1,5 @@
 .env
 .env.*
-!.env.example
-!.env.production.example
 .venv/
 .venv-*/
 __pycache__/
@@ -18,3 +16,39 @@ tmp/
 *.sqlite3
 *.zip
 *.log
+
+# Runtime credentials, encrypted documents, and SQLite sidecars.
+*.env
+*.env.*
+!/.env.example
+!/.env.production.example
+application-env.backup
+private_documents/
+private_keys/
+automatic_backups/
+*.db-wal
+*.db-shm
+*.sqlite-journal
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite3-journal
+*.sqlite3-wal
+*.sqlite3-shm
+*.key
+*.pem
+*.pfx
+*.p12
+*.bin
+*.sql
+
+# Attendance terminal state and user exports.
+*.dormclock
+device.json
+device.tmp
+installation-id
+*.csv
+*.xlsx
+*.xls
+*.xlsm
+*.eml
+*.msg

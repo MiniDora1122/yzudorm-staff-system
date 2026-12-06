@@ -183,8 +183,13 @@ def test_gitignore_protects_production_data():
     required_rules = [".env", "instance/", "outputs/", "tmp/", "*.db", "*.zip"]
     for rule in required_rules:
         assert rule in gitignore
-    assert "!.env.example" in gitignore
-    assert "!.env.production.example" in gitignore
+    assert "!/.env.example" in gitignore.splitlines()
+    assert "!/.env.production.example" in gitignore.splitlines()
+    for rule in (
+        "*.db-wal", "*.db-shm", "*.dormclock", "device.json",
+        "application-env.backup", "*.pem", "*.bin", "*.xlsx", "*.eml",
+    ):
+        assert rule in gitignore.splitlines()
 
 
 def test_portable_backup_uses_flask_instance_database_location():

@@ -122,7 +122,7 @@ try {
         $result = "rolledback"
     } else { try {
         Write-UpdateLog "Launcher closed; applying fetched Git update $($state.TargetCommit)."
-        Invoke-Checked $git @("merge", "--ff-only", $state.TargetCommit) $projectRoot
+        Invoke-Checked $git @("merge", "--ff-only", "--no-overwrite-ignore", $state.TargetCommit) $projectRoot
         Invoke-Checked $python @("-m", "pip", "install", "--disable-pip-version-check", "--no-warn-script-location", "--timeout", "60", "--retries", "3", "-r", (Join-Path $projectRoot "requirements.txt")) $projectRoot
         $env:PYTHONPATH = $projectRoot
         Invoke-Checked $python @("-m", "flask", "--app", "wsgi.py", "db", "upgrade") $projectRoot
@@ -139,7 +139,10 @@ try {
             Stop-Process -Id $newLauncherProcess.Id -Force -ErrorAction SilentlyContinue
         }
         try {
-            Restore-PreviousVersion $git $python $projectRoot $state
+            $head = & $git -C $projectRoot rev-parse HEAD
+            if ($LASTEXITCODE -ne 0 -or $head -ne $state.OldCommit) {
+                Restore-PreviousVersion $git $python $projectRoot $state
+            }
             $result = "rolledback"
         } catch {
             Write-UpdateLog ("ROLLBACK ERROR: " + $_.Exception.Message)

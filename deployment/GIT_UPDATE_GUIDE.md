@@ -1,12 +1,20 @@
 # Git 長期更新教學
 
-本系統的 Git repository 只保存程式碼與 migration，不保存正式資料。下列內容必須永遠留在每台正式主機本機：
+Git 保存程式、migration、空白設定範例及隨程式發布的 Launcher／打卡終端。正式資料與憑證留在主機或受保護的備份。
 
-- `.env`
-- `instance/dorm_staff.db`
-- `instance/private_documents`
-- `instance/private_keys`
-- session、log、報表、備份 ZIP
+| 禁止提交的資料 | 目前存放位置或格式 |
+| --- | --- |
+| Flask、資料庫、證件與 Outlook 的正式設定 | `.env`、`application-env.backup`；包含 `SECRET_KEY`、`DATABASE_URL`、`DOCUMENT_ENCRYPTION_KEY`、`WORK_LOG_MAIL_CLIENT_SECRET`、寄件人清單與組織設定 |
+| 帳號、工讀生個資、班表、出勤、工作日誌、寄送紀錄、稽核與 Outlook OAuth 授權 | `instance/dorm_staff.db`、SQLite 附屬檔、資料庫匯出；OAuth 密文同樣屬於敏感資料 |
+| 居留證、工作證與解密金鑰 | `instance/private_documents/`、`instance/private_keys/` 及自訂存放路徑，包含加密的 `.bin` 檔 |
+| 打卡終端註冊與離線資料 | `*.dormclock`、`%LOCALAPPDATA%\DormAttendanceTerminal\device.json`、`queue.db`、`installation-id` |
+| 備份、報表、郵件與維運資料 | 自動備份與搬家 ZIP、正式 CSV／Excel、郵件匯出、含個資的截圖或附件、Session、日誌、TLS 私鑰與憑證容器、主機專用的 `launcher.ini` |
+
+`.gitignore` 依檔名及路徑判斷。重新命名的資料、證件照片、截圖，以及貼進程式或 README 的密碼、Token 仍需人工檢查。若某個檔案曾被提交，新增忽略規則不會把它移出 Git。請停止發布並先更換外洩的憑證或撤銷授權，再處理追蹤及歷史。
+
+## 已有 origin 的專案
+
+在開發機執行 `git status -sb` 和 `git remote -v` 確認分支及遠端，再到 Git 服務確認該 repository 的可見性符合校方要求。現有專案可直接從「四、舊電腦日常開發與發布」開始。新電腦若已經是同一個 repository 的 clone，可直接從「五、新電腦安全更新」開始。已有正式資料的非 Git 資料夾，請先備份，另建 clone，再使用 Launcher「移轉／還原資料」導入。
 
 ## 一、建立 Private remote repository
 
@@ -86,7 +94,7 @@ Copy-Item -LiteralPath D:\DormStaffMigration\.env -Destination D:\DormStaffSyste
 Copy-Item -LiteralPath D:\DormStaffMigration\instance -Destination D:\DormStaffSystem\instance -Recurse
 ```
 
-確認 `.env` 的 HTTP 設定：
+若以 XAMPP Apache 提供校方核准的內網 HTTP，確認 `.env` 的設定。Outlook OAuth 回呼及打卡傳輸另依其功能設定與部署規範處理：
 
 ```dotenv
 FLASK_DEBUG=0
@@ -115,17 +123,21 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\deployment\register-st
 Set-Location "C:\Users\yangl\Documents\ChatGPT\宿舍工讀生系統"
 git status
 .\.venv\Scripts\python.exe -m pytest -q
-git add .
+git add -- <本次要發布的檔案路徑>
+git ls-files -ci --exclude-standard
+git diff --cached --name-status
 git diff --cached
 git commit -m "說明這次更新內容"
 git push origin main
 ```
 
-不要使用 `git add -f` 強迫加入被忽略的資料。不要把 `.env`、資料庫或搬家 ZIP 改名後加入 Git。
+請將 `<本次要發布的檔案路徑>` 換成實際路徑。`git ls-files -ci --exclude-standard` 應無輸出。逐項讀過暫存清單和差異，再執行 commit 與 push。禁止強制加入忽略中的檔案。
 
 ## 五、新電腦安全更新
 
-以系統管理員 PowerShell 執行，並把備份直接放到加密外接磁碟：
+如果正式機由 Windows Launcher 管理，開啟 `portable-windows-launcher/DormStaffLauncher.exe`，按「Git 安全更新」，依畫面完成更新。它會備份、檢查並套用版本。詳細的失敗復原方式見 [Launcher 首次使用說明](../portable-windows-launcher/FIRST_USE.md#git-更新)。
+
+如果正式機由 `DormStaffSystem-Waitress` 工作排程管理，請以系統管理員 PowerShell 執行，並把備份直接放到加密外接磁碟。手動啟動的 Waitress 請先關閉，再執行腳本。
 
 ```powershell
 Set-Location D:\DormStaffSystem
