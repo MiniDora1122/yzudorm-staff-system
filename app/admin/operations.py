@@ -11,9 +11,9 @@ from ..decorators import role_required
 from ..extensions import db
 from ..models import BackupRun, BackupScheduleMode, Role
 from ..services.backups import (
-    backup_directory,
+    backup_directories,
     backup_policy,
-    latest_backup_run,
+    latest_restore_drill,
     run_backup,
     run_restore_drill,
     save_backup_policy,
@@ -42,9 +42,9 @@ def operations_page():
         selected_month=month.strftime("%Y-%m"),
         period=summary,
         backup_runs=runs,
-        latest_backup=latest_backup_run(),
-        backup_dir=backup_directory(),
+        backup_dirs=backup_directories(),
         backup_policy=policy,
+        backup_drill=latest_restore_drill(policy),
         automatic_backup_enabled=policy["enabled"],
         backup_retention_days=current_app.config["AUTOMATIC_BACKUP_RETENTION_DAYS"],
     )
@@ -129,13 +129,20 @@ def update_backup_settings():
     except (TypeError, ValueError):
         flash("備份排程格式錯誤；間隔須為 1–168 小時。 / Invalid backup schedule.", "danger")
         return redirect(url_for("admin.operations_page", month=request.form.get("month")))
-    save_backup_policy(
-        enabled=request.form.get("enabled") == "1",
-        mode=mode,
-        interval_hours=interval_hours,
-        daily_hour=daily_time.hour,
-        daily_minute=daily_time.minute,
-        actor_user_id=current_user.id,
-    )
-    flash("自動備份排程已更新。 / Automatic backup schedule updated.", "success")
+    try:
+        save_backup_policy(
+            enabled=request.form.get("enabled") == "1",
+            mode=mode,
+            interval_hours=interval_hours,
+            daily_hour=daily_time.hour,
+            daily_minute=daily_time.minute,
+            actor_user_id=current_user.id,
+            directory=request.form.get("directory"),
+            new_directory=request.form.get("new_directory", ""),
+        )
+    except RuntimeError as exc:
+        db.session.rollback()
+        flash(str(exc), "danger")
+    else:
+        flash("備份設定已儲存。 / Backup settings saved.", "success")
     return redirect(url_for("admin.operations_page", month=request.form.get("month")))

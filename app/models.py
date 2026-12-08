@@ -848,6 +848,7 @@ class BackupRun(db.Model):
     id: Mapped[int] = mapped_column(primary_key=True)
     status: Mapped[str] = mapped_column(String(20), nullable=False, index=True)
     filename: Mapped[str | None] = mapped_column(String(255))
+    directory: Mapped[str | None] = mapped_column(Text)
     size_bytes: Mapped[int | None] = mapped_column()
     sha256: Mapped[str | None] = mapped_column(String(64))
     validation_message: Mapped[str | None] = mapped_column(String(500))
@@ -874,6 +875,9 @@ class BackupPolicy(db.Model):
     interval_hours: Mapped[int] = mapped_column(Integer, default=24, nullable=False)
     daily_hour: Mapped[int] = mapped_column(Integer, default=2, nullable=False)
     daily_minute: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    directory: Mapped[str | None] = mapped_column(Text)
+    directory_changed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    added_directories: Mapped[list[str] | None] = mapped_column(db.JSON)
     updated_by: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False

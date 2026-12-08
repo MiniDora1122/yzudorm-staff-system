@@ -2,10 +2,14 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import shutil
-from tempfile import TemporaryDirectory
+import sys
+from contextlib import suppress
+from tempfile import TemporaryDirectory, TemporaryFile
 from datetime import timedelta, timezone
 from pathlib import Path
+from uuid import uuid4
 from zipfile import ZipFile
 
 from dotenv import dotenv_values
@@ -21,16 +25,96 @@ from .audit import add_audit
 from .storage_lock import document_storage_serialized
 
 
-def backup_directory() -> Path:
-    path = Path(current_app.config["AUTOMATIC_BACKUP_DIR"])
+def _configured_path(value: str) -> Path:
+    path = Path(value)
     if not path.is_absolute():
         path = Path(current_app.root_path).parent / path
-    path.mkdir(parents=True, exist_ok=True)
-    return path.resolve()
+    return Path(os.path.abspath(path))
 
 
-def latest_backup_run() -> BackupRun | None:
-    return db.session.scalar(db.select(BackupRun).order_by(BackupRun.started_at.desc()).limit(1))
+def backup_directories() -> tuple[Path, ...]:
+    default = _configured_path(current_app.config["AUTOMATIC_BACKUP_DIR"])
+    extra = current_app.config["AUTOMATIC_BACKUP_ALLOWED_DIRS"].split(";")
+    policy = db.session.get(BackupPolicy, 1)
+    configured = [_configured_path(item.strip()) for item in extra if item.strip()]
+    added = [Path(item) for item in (policy.added_directories or [])] if policy else []
+    return tuple(dict.fromkeys([default, *configured, *added]))
+
+
+def _approved_directory(directory: Path) -> Path:
+    if directory not in backup_directories():
+        raise RuntimeError("請選擇已登記的備份目錄。")
+    _validate_directory(directory)
+    return directory
+
+
+def _validate_directory(directory: Path) -> None:
+    if not directory.is_absolute() or str(directory).startswith(("\\\\", "//")):
+        raise RuntimeError("請輸入備份主機上的本機絕對路徑。")
+    if os.name == "nt":
+        from ctypes import windll
+
+        if windll.kernel32.GetDriveTypeW(directory.anchor) not in {2, 3}:
+            raise RuntimeError("請選擇本機磁碟上的備份目錄。")
+    protected = [
+        Path(current_app.root_path).resolve(),
+        *(_configured_path(current_app.config[key]).resolve() for key in (
+            "DOCUMENT_STORAGE_DIR", "DOCUMENT_KEY_DIR", "DOCUMENT_KEY_BACKUP_DIR",
+        )),
+    ]
+    if directory.resolve() != directory or any(
+        directory.is_relative_to(path) or path.is_relative_to(directory) for path in protected
+    ):
+        raise RuntimeError("備份目錄不得使用重新導向，或與應用程式、證件及金鑰目錄重疊。")
+
+
+def _new_backup_directory(value: str) -> Path:
+    directory = Path(value)
+    parts = directory.parts[1:]
+    if (not directory.is_absolute() or not parts or len(value) > 1024
+            or any(ord(character) < 32 for character in value)
+            or any(part in {".", ".."} or part.endswith((" ", ".")) for part in parts)
+            or any(part.lower() in {"htdocs", "wwwroot", "public_html"} for part in parts)):
+        raise RuntimeError("請輸入本機專用資料夾的完整路徑，避開網站公開目錄。")
+    if os.name == "nt":
+        if any(Path(part).is_reserved() or ":" in part for part in parts):
+            raise RuntimeError("備份路徑含有 Windows 保留名稱或無效字元。")
+    _validate_directory(directory)
+    if os.name == "nt":
+        from ctypes import byref, windll
+        from ctypes.wintypes import DWORD
+
+        flags = DWORD()
+        filesystem_supports_acl = 0x00000008  # FILE_PERSISTENT_ACLS
+        if (not windll.kernel32.GetVolumeInformationW(directory.anchor, None, 0, None, None, byref(flags), None, 0)
+                or not flags.value & filesystem_supports_acl):
+            raise RuntimeError("請選擇支援檔案存取權限的本機磁碟，例如 NTFS。")
+    return directory
+
+
+def _archive_path(directory: Path, filename: str) -> Path:
+    if Path(filename).name != filename or ":" in filename or "\\" in filename:
+        raise RuntimeError("備份檔名無效。")
+    archive = directory / filename
+    if archive.resolve() != archive:
+        raise RuntimeError("備份檔案不得使用重新導向。")
+    return archive
+
+
+def _runs_for_policy(policy: dict):
+    directory = policy["directory"]
+    location = BackupRun.directory == str(directory)
+    if directory == backup_directories()[0]:
+        location = db.or_(location, BackupRun.directory.is_(None))
+    runs = db.select(BackupRun).where(location)
+    if policy["directory_changed_at"]:
+        runs = runs.where(BackupRun.started_at >= policy["directory_changed_at"])
+    return runs
+
+
+def latest_restore_drill(policy: dict) -> BackupRun | None:
+    return db.session.scalar(_runs_for_policy(policy).where(BackupRun.last_drill_at.is_not(None))
+                             .order_by(BackupRun.last_drill_at.desc(), BackupRun.id.desc()).limit(1))
 
 
 def backup_policy() -> dict:
@@ -42,6 +126,8 @@ def backup_policy() -> dict:
             "interval_hours": policy.interval_hours,
             "daily_hour": policy.daily_hour,
             "daily_minute": policy.daily_minute,
+            "directory": Path(policy.directory) if policy.directory else backup_directories()[0],
+            "directory_changed_at": policy.directory_changed_at,
         }
     return {
         "enabled": bool(current_app.config.get("AUTOMATIC_BACKUP_ENABLED")),
@@ -49,9 +135,12 @@ def backup_policy() -> dict:
         "interval_hours": 24,
         "daily_hour": int(current_app.config["AUTOMATIC_BACKUP_HOUR"]),
         "daily_minute": int(current_app.config["AUTOMATIC_BACKUP_MINUTE"]),
+        "directory": backup_directories()[0],
+        "directory_changed_at": None,
     }
 
 
+@document_storage_serialized
 def save_backup_policy(
     *,
     enabled: bool,
@@ -60,13 +149,57 @@ def save_backup_policy(
     daily_hour: int,
     daily_minute: int,
     actor_user_id: int,
+    directory: str | None = None,
+    new_directory: str = "",
 ) -> BackupPolicy:
     policy = db.session.get(BackupPolicy, 1)
+    directories = backup_directories()
+    default_directory = directories[0]
+    previous_directory = Path(policy.directory) if policy and policy.directory else default_directory
+    selected = next((path for path in directories if str(path) == directory), None)
+    new_directory = new_directory.strip()
+    if directory is not None and selected is None and not new_directory:
+        raise RuntimeError("請選擇下拉清單中的備份目錄，或輸入新目錄。")
+    created = False
+    if new_directory:
+        try:
+            requested = _new_backup_directory(new_directory)
+            selected = next((path for path in directories if path == requested), requested)
+        except (OSError, ValueError) as exc:
+            raise RuntimeError("備份目錄無法使用，請確認路徑與磁碟狀態。") from exc
+        if selected not in directories:
+            try:
+                if os.name == "nt" and sys.version_info < (3, 12, 4):
+                    raise RuntimeError("請升級 Python 至 3.12.4 以上，以建立具有私人存取權限的目錄。")
+                selected.mkdir(mode=0o700)
+                created = True
+            except FileExistsError as exc:
+                raise RuntimeError("該路徑已存在，請輸入尚未建立的專用備份資料夾。") from exc
+            except OSError as exc:
+                raise RuntimeError("無法建立備份目錄，請確認上層目錄存在且服務帳號可寫入。") from exc
+    directory_changed = selected is not None and selected != previous_directory
+    if directory_changed or created:
+        try:
+            _validate_directory(selected)
+            if selected == default_directory:
+                selected.mkdir(parents=True, exist_ok=True)
+            with TemporaryFile(dir=selected) as probe:
+                probe.write(b"backup")
+                probe.seek(0)
+                if probe.read() != b"backup":
+                    raise OSError
+        except (OSError, RuntimeError) as exc:
+            if created:
+                with suppress(OSError):
+                    selected.rmdir()
+            raise RuntimeError("備份目錄無法讀寫，請確認磁碟與服務帳號權限。") from exc
+        _record_legacy_locations(default_directory)
     before = None if policy is None else {
         "enabled": policy.enabled,
         "mode": policy.mode.value,
         "interval_hours": policy.interval_hours,
         "daily_time": f"{policy.daily_hour:02d}:{policy.daily_minute:02d}",
+        "directory": str(previous_directory),
     }
     if policy is None:
         policy = BackupPolicy(id=1, updated_by=actor_user_id)
@@ -76,21 +209,32 @@ def save_backup_policy(
     policy.interval_hours = interval_hours
     policy.daily_hour = daily_hour
     policy.daily_minute = daily_minute
+    if created:
+        policy.added_directories = [*(policy.added_directories or []), str(selected)]
+    if directory_changed:
+        policy.directory = None if selected == default_directory else str(selected)
+        policy.directory_changed_at = utc_now()
     policy.updated_by = actor_user_id
     schedule = (
         f"每隔 {interval_hours} 小時" if mode == BackupScheduleMode.INTERVAL
         else f"每日 {daily_hour:02d}:{daily_minute:02d}"
     )
-    db.session.flush()
-    add_audit(
-        actor_user_id,
-        "BACKUP_POLICY_UPDATED",
-        "BackupPolicy",
-        policy.id,
-        f"自動備份{'啟用' if enabled else '停用'}，排程：{schedule}",
-        changes={"before": before, "after": {"enabled": enabled, "mode": mode.value, "interval_hours": interval_hours, "daily_time": f"{daily_hour:02d}:{daily_minute:02d}"}},
-    )
-    db.session.commit()
+    try:
+        db.session.flush()
+        add_audit(
+            actor_user_id,
+            "BACKUP_POLICY_UPDATED",
+            "BackupPolicy",
+            policy.id,
+            f"自動備份{'啟用' if enabled else '停用'}，排程：{schedule}",
+            changes={"before": before, "after": {"enabled": enabled, "mode": mode.value, "interval_hours": interval_hours, "daily_time": f"{daily_hour:02d}:{daily_minute:02d}", "directory": str(selected or previous_directory)}},
+        )
+        db.session.commit()
+    except Exception:
+        if created:
+            with suppress(OSError):
+                selected.rmdir()
+        raise
     return policy
 
 
@@ -102,26 +246,54 @@ def _file_sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def prune_old_backups() -> int:
+def _record_legacy_locations(directory: Path) -> None:
+    try:
+        _approved_directory(directory)
+    except (OSError, RuntimeError):
+        return
+    runs = db.session.scalars(db.select(BackupRun).where(
+        BackupRun.directory.is_(None), BackupRun.status == "SUCCESS", BackupRun.sha256.is_not(None),
+    ))
+    for run in runs:
+        if run.filename:
+            with suppress(OSError, RuntimeError):
+                if _file_sha256(_archive_path(directory, run.filename)) == run.sha256:
+                    run.directory = str(directory)
+
+
+def prune_old_backups() -> None:
     days = max(1, int(current_app.config["AUTOMATIC_BACKUP_RETENTION_DAYS"]))
-    cutoff = local_now() - timedelta(days=days)
-    removed = 0
-    for path in backup_directory().glob("automatic-*.zip"):
-        modified = path.stat().st_mtime
-        if modified < cutoff.timestamp():
-            path.unlink(missing_ok=True)
-            removed += 1
-    return removed
+    cutoff = utc_now() - timedelta(days=days)
+    runs = db.session.scalars(db.select(BackupRun).where(
+        BackupRun.status == "SUCCESS", BackupRun.finished_at < cutoff,
+    ))
+    for run in runs:
+        if not run.filename or not run.filename.startswith("automatic-") or not run.filename.endswith(".zip"):
+            continue
+        try:
+            directory = _approved_directory(Path(run.directory) if run.directory else backup_directories()[0])
+            archive = _archive_path(directory, run.filename)
+            if run.directory or (run.sha256 and archive.is_file() and _file_sha256(archive) == run.sha256):
+                archive.unlink(missing_ok=True)
+        except (OSError, RuntimeError):
+            current_app.logger.warning("Could not prune backup run %s", run.id)
 
 
 @document_storage_serialized
 def run_backup(*, actor_user_id: int | None = None) -> BackupRun:
     started = utc_now()
-    run = BackupRun(status="RUNNING", started_at=started)
+    directory = backup_policy()["directory"]
+    run = BackupRun(status="RUNNING", started_at=started, directory=str(directory))
     db.session.add(run)
     db.session.commit()
-    destination = backup_directory() / f"automatic-{local_now():%Y%m%d-%H%M%S}.zip"
+    destination = None
     try:
+        _approved_directory(directory)
+        if directory == backup_directories()[0]:
+            directory.mkdir(parents=True, exist_ok=True)
+        elif not directory.is_dir():
+            raise RuntimeError("備份目錄無法使用，請確認磁碟已掛載。")
+        destination = directory / f"automatic-{local_now():%Y%m%d-%H%M%S}-{uuid4().hex}.zip"
         manifest = create_backup(destination, allow_running=True)
         run.status = "SUCCESS"
         run.filename = destination.name
@@ -130,7 +302,6 @@ def run_backup(*, actor_user_id: int | None = None) -> BackupRun:
         run.validation_message = (
             f"Validated {manifest['file_count']} files and SQLite integrity_check returned ok."
         )
-        prune_old_backups()
         add_audit(
             actor_user_id,
             "SYSTEM_BACKUP_SUCCEEDED",
@@ -139,9 +310,14 @@ def run_backup(*, actor_user_id: int | None = None) -> BackupRun:
             f"完整備份建立並驗證成功：{destination.name}",
         )
     except Exception as exc:
-        destination.unlink(missing_ok=True)
+        if destination is not None:
+            with suppress(OSError):
+                destination.unlink(missing_ok=True)
         run.status = "FAILED"
-        run.validation_message = str(exc)[:500]
+        run.validation_message = (
+            "備份資料或目錄無法讀寫，請檢查磁碟空間與服務帳號權限。"
+            if isinstance(exc, OSError) else str(exc)[:500]
+        )
         add_audit(
             actor_user_id,
             "SYSTEM_BACKUP_FAILED",
@@ -151,6 +327,12 @@ def run_backup(*, actor_user_id: int | None = None) -> BackupRun:
         )
     run.finished_at = utc_now()
     db.session.commit()
+    if run.status == "SUCCESS":
+        try:
+            prune_old_backups()
+        except Exception:
+            db.session.rollback()
+            current_app.logger.warning("Backup retention check failed")
     return run
 
 
@@ -159,12 +341,14 @@ def run_backup_if_due() -> BackupRun | None:
     if not policy["enabled"]:
         return None
     now = local_now()
-    latest = latest_backup_run()
+    latest = db.session.scalar(_runs_for_policy(policy).order_by(BackupRun.started_at.desc()).limit(1))
     last_attempt = latest.started_at if latest else None
     if last_attempt and last_attempt.tzinfo is None:
         last_attempt = last_attempt.replace(tzinfo=timezone.utc)
     if last_attempt:
         last_attempt = last_attempt.astimezone(now.tzinfo)
+    if latest is None and policy["directory_changed_at"]:
+        return run_backup()
 
     # A failed run must be retried on the same day. Without this branch the
     # daily schedule treated the failure itself as a completed daily backup.
@@ -268,9 +452,9 @@ def run_restore_drill(run: BackupRun, *, actor_user_id: int | None) -> bool:
     try:
         if not run.filename:
             raise RuntimeError("Backup file name is missing.")
-        root = backup_directory()
-        archive = (root / run.filename).resolve()
-        if archive.parent != root or not archive.is_file():
+        root = _approved_directory(Path(run.directory) if run.directory else backup_directories()[0])
+        archive = _archive_path(root, run.filename)
+        if not archive.is_file():
             raise RuntimeError("Backup archive is missing or outside the backup directory.")
         if run.sha256 and _file_sha256(archive) != run.sha256:
             raise RuntimeError("Backup archive SHA-256 does not match the original run.")
@@ -290,17 +474,23 @@ def run_restore_drill(run: BackupRun, *, actor_user_id: int | None) -> bool:
 
 
 def run_restore_drill_if_due() -> None:
-    if not backup_policy()["enabled"]:
+    policy = backup_policy()
+    if not policy["enabled"]:
         return
     now = utc_now()
-    recent = db.session.scalar(db.select(BackupRun.id).where(db.or_(
-        db.and_(BackupRun.last_drill_status == "FAILED", BackupRun.last_drill_at >= now - timedelta(days=1)),
-        db.and_(BackupRun.last_drill_status == "SUCCESS", BackupRun.last_drill_at >= now - timedelta(days=30),
-                BackupRun.last_drill_message.startswith("Isolated app passed")),
-    )).limit(1))
-    if recent:
-        return
-    run = db.session.scalar(db.select(BackupRun).where(BackupRun.status == "SUCCESS",
+    runs = _runs_for_policy(policy)
+    last_drill = latest_restore_drill(policy)
+    if last_drill:
+        attempted_at = last_drill.last_drill_at
+        if attempted_at.tzinfo is None:
+            attempted_at = attempted_at.replace(tzinfo=timezone.utc)
+        if last_drill.last_drill_status == "FAILED" and now - attempted_at < timedelta(days=1):
+            return
+        if (last_drill.last_drill_status == "SUCCESS"
+                and (last_drill.last_drill_message or "").startswith("Isolated app passed")
+                and now - attempted_at < timedelta(days=30)):
+            return
+    run = db.session.scalar(runs.where(BackupRun.status == "SUCCESS",
                             BackupRun.finished_at >= now - timedelta(days=30))
                             .order_by(BackupRun.started_at.desc()).limit(1))
     if run:
@@ -324,7 +514,7 @@ def register_backup_commands(app) -> None:
         actor = db.session.get(User, actor_user_id)
         if not actor or not actor.is_active or actor.role != Role.ADMIN:
             raise click.ClickException("An active administrator is required.")
-        run = db.session.scalar(db.select(BackupRun).where(BackupRun.status == "SUCCESS")
+        run = db.session.scalar(_runs_for_policy(backup_policy()).where(BackupRun.status == "SUCCESS")
                                 .order_by(BackupRun.started_at.desc()).limit(1))
         if run is None:
             raise click.ClickException("No successful backup to restore.")

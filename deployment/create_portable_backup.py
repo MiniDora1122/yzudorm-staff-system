@@ -13,6 +13,7 @@ import sqlite3
 import tempfile
 import zipfile
 import base64
+from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -135,7 +136,7 @@ def _documents_match(keys: list[bytes], db_path: Path, document_dir: Path) -> bo
                 continue
         if not fernets:
             return False
-        with sqlite3.connect(db_path) as connection:
+        with closing(sqlite3.connect(db_path)) as connection:
             table = connection.execute(
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='staff_documents'"
             ).fetchone()

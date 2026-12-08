@@ -9,6 +9,7 @@ from flask import current_app
 
 from ..extensions import db
 from ..models import AttendanceDevice, BackupRun, utc_now
+from .backups import backup_policy, latest_restore_drill
 
 
 def _monitor_window_start(device: AttendanceDevice, now: datetime) -> datetime | None:
@@ -69,6 +70,7 @@ def system_health_summary() -> dict:
     return {
         "last_backup_success": success,
         "last_backup_failure": failure,
+        "last_restore_drill": latest_restore_drill(backup_policy()),
         "offline_devices": offline_attendance_devices(),
         "queue_totals": queue_totals,
         "queue_reporting_devices": sum(counts is not None for counts in reported_queues),
