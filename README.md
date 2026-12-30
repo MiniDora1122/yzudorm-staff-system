@@ -1,34 +1,27 @@
-# 大專校院宿舍工讀生系統
+![宿舍工讀生系統｜排班、出勤、值班日誌與月報](docs/dorm-schedule.svg)
 
-> Dormitory Student Worker Management System — 整合排班、Windows 打卡、請假換班、值班日誌、證件審核與薪資試算的校務管理平台。
+<h1 align="center">大專校院宿舍工讀生系統</h1>
+<p align="center">Dormitory Student Worker Management System</p>
+<p align="center">
+  <a href="#快速開始"><b>快速開始</b></a> ·
+  <a href="#系統特色">功能總覽</a> ·
+  <a href="#離線授權">系統授權</a> ·
+  <a href="#正式部署">部署</a> ·
+  <a href="#主要更新沿革">更新紀錄</a> ·
+  <a href="#文件索引">文件索引</a>
+</p>
 
-![Python](https://img.shields.io/badge/Python-3.x-3776AB?logo=python&logoColor=white)
-![Flask](https://img.shields.io/badge/Flask-3.1-000000?logo=flask&logoColor=white)
-![SQLAlchemy](https://img.shields.io/badge/ORM-SQLAlchemy-D71F00)
-![Database](https://img.shields.io/badge/Database-SQLite%20%7C%20PostgreSQL-336791)
-![UI](https://img.shields.io/badge/UI-繁體中文%20%2B%20English-0B5ED7)
-![Platform](https://img.shields.io/badge/Deployment-Windows%20%2F%20XAMPP-7D4CDB)
+管理員在月曆上依地點安排人力，工讀生從手機查看已發布的班表、申請換班，並在下班時填寫工作日誌。月底，管理員可對照打卡紀錄核定計薪時數，匯出個人月報或全體每日時數表。網頁採繁體中文與英文並列。
 
-本專案將宿舍工讀生管理原本分散於紙本、Excel 與通訊軟體的流程，整理為一套具備角色權限、資料庫交易、操作稽核與安全文件保存機制的 Flask 系統。管理員可在同一平台完成排班、出勤核對、人力需求、證件審核、薪資試算與月報匯出；工讀生則可透過電腦或手機查看班表、申請請假或換班、回報出勤異常及維護個人文件。
+| 開始使用 | 操作入口 |
+| --- | --- |
+| Windows 主機 | [Launcher 首次安裝](portable-windows-launcher/FIRST_USE.md) · [匯入授權](#離線授權) · [設定反向代理](portable-windows-launcher/XAMPP_GUIDE.md) |
+| 值班櫃檯 | [安裝打卡終端](attendance-terminal/README.md) · [設定昨日日誌寄送](#昨日日誌寄送) |
+| 系統維護 | [備份與復原](#備份與復原) · [安全更新](deployment/GIT_UPDATE_GUIDE.md) · [測試](#測試) |
+| 開發人員 | [系統架構](#系統架構) · [專案結構](#專案結構) · [核心業務規則](#核心業務規則) |
 
-介面以繁體中文為主、英文為輔；排班核心延續原始 `main.html` prototype 的 FullCalendar 操作概念，並將帳號、權限、驗證與資料一致性移至後端處理。
-
-## 目錄
-
-- [系統特色](#系統特色)
-- [角色與功能](#角色與功能)
-- [核心業務規則](#核心業務規則)
-- [系統架構](#系統架構)
-- [快速開始](#快速開始)
-- [正式部署](#正式部署)
-- [昨日日誌寄送](#昨日日誌寄送)
-- [安全與隱私](#安全與隱私)
-- [備份與復原](#備份與復原)
-- [測試](#測試)
-- [專案結構](#專案結構)
-- [主要更新沿革](#主要更新沿革)
-- [文件索引](#文件索引)
-- [授權與使用責任](#授權與使用責任)
+> [!IMPORTANT]
+> **首次安裝或升級前，請確認站台授權。** 缺少公鑰或有效授權時，系統會進入受限模式。請先安排打卡替代流程，並參閱[離線授權指南](deployment/LICENSING.md)。
 
 ## 系統特色
 
@@ -45,10 +38,14 @@
 | 薪資與報表 | 即時工時／薪資試算、有效日最低工資、勞健保與雇主成本設定、月報、每日時數矩陣、排班／薪資／流程／證件報表 CSV 或 XLSX |
 | 通知中心 | 依「未完成／已完成」管理；開啟或刷新儀表板與通知中心時即時核對，其他頁面讀取既有通知 |
 | 維運與稽核 | 來源 IP、User-Agent、route、動作與安全摘要、設定前後差異、自動驗證備份、隔離式復原演練、Windows Launcher 與 Watchdog |
+| 系統授權 | 離線驗證、限期免綁定或單站授權、到期提醒與匯入紀錄 |
 
 > OCR 已依實際使用需求移除。證件資料由工讀生對照完整影像填寫，再由管理員人工核對，系統不會以辨識結果自動覆寫正式資料。
 
 ## 角色與功能
+
+<details>
+<summary><strong>管理員、工讀生、值班／保全與打卡終端的操作範圍</strong></summary>
 
 ### 管理員 Admin
 
@@ -89,6 +86,8 @@
 
 詳細安裝方式請見 [打卡終端說明](attendance-terminal/README.md)。
 
+</details>
+
 ## 核心業務規則
 
 ### 排班
@@ -112,7 +111,7 @@
 
 ### 外籍生文件
 
-- 需要文件的國籍由管理員維護，不預設任何國籍一定適用或一定例外。
+- 非臺灣籍工讀生須上傳證件。每週工時的國籍例外設定只影響排班檢核。
 - 居留證需上傳正面及反面；工作證第 1 頁必填、第 2 頁選填。
 - 工讀生完成必要文件上傳後即可使用系統，不需等待管理員核准；審核狀態與補件要求仍會持續顯示於通知中心。
 - 管理員審核居留證時須核對證號與截止日；審核工作證時須核對開始日與截止日。
@@ -176,7 +175,7 @@ python -m flask --app wsgi.py seed
 python -m flask --app wsgi.py run --debug
 ```
 
-瀏覽器開啟 <http://127.0.0.1:5000>。
+瀏覽器開啟 <http://127.0.0.1:5000>。Demo 帳號僅供本機測試，完整操作仍需[有效站台授權](#離線授權)。
 
 ### Demo 帳號（僅限開發）
 
@@ -191,6 +190,17 @@ python -m flask --app wsgi.py run --debug
 ### Windows 圖形化啟動
 
 不熟悉命令列的部署者可使用 `portable-windows-launcher/DormStaffLauncher.exe` 完成環境檢查、資料庫 migration、首次管理員建立、啟停服務、安全更新及備份。第一次使用前請閱讀 [Launcher 首次使用說明](portable-windows-launcher/FIRST_USE.md)。
+
+## 離線授權
+
+1. 管理員登入後，從「設定 → 系統授權」或 Launcher 的「系統授權」開啟授權頁。
+2. 確認授權類型。**免綁定授權**有期限，適用於配置相同簽發公鑰的站台。**單站授權**綁定安裝識別碼，可設定期限或永久使用。
+3. 匯入簽發者提供的 `.lic` 檔並確認。核對站台顯示的版本與期限，無須重啟。續期時需匯入較新的版本。
+
+截止日依臺灣時間計算，當天仍可使用。到期前請同步各終端的離線刷卡紀錄。到期後一般服務暫停，管理員仍可登入、匯入授權、備份及匯出月時數與每日時數表。
+
+> [!WARNING]
+> **移機時需另外保存授權狀態。** 業務備份未涵蓋完整授權資料。請在停機後另行備份 `instance/license/` 和 `app/license_public.txt`。原站移機與新站簽發流程請見[授權維護指南](deployment/LICENSING.md)。
 
 ## 正式部署
 
@@ -221,6 +231,9 @@ Client ──HTTPS──> XAMPP Apache ──loopback──> Waitress ──> Fl
 
 手動預覽可按「複製內文並開啟 Outlook」。Outlook 會預填主旨、To 及 Cc。請貼上日報表格、確認寄件帳號，並依預覽補填 Bcc 後自行寄出。這個操作使用目前登入 Outlook 的信箱，不需要設定應用程式代寄授權。
 
+<details>
+<summary><strong>設定 Microsoft Graph 排程寄送與信箱授權</strong></summary>
+
 1. 執行資料庫 migration 後，從正式 HTTPS 網址開啟「寄件信箱管理」。請元智資服處在 Microsoft Entra 註冊單一租戶的 Web 應用程式，登記頁面顯示的完整 Web 回呼網址，允許 Microsoft Graph 的委派權限 `User.Read`、`Mail.Send`，並允許登入時請求 `offline_access`。 [Microsoft Graph 委派授權文件](https://learn.microsoft.com/zh-tw/graph/auth-v2-user)
 2. 在同一頁的「設定 Microsoft 應用程式」填入租戶 ID、應用程式 ID、應用程式密鑰值並儲存。這是全系統共用的一次性設定。更換租戶或應用程式 ID 時，各信箱須重新登入，輪換同一應用程式的密鑰可沿用既有授權。舊版的環境變數仍可讀取，網頁儲存後以網頁設定為準。
 3. 在「新增寄件信箱」直接輸入元智 `@saturn.yzu.edu.tw` 的主要郵件地址。儲存並按「使用 Microsoft 登入」，同意代寄權限。回到管理頁顯示「已連結」後，即可在同一頁寄出只含範例文字的測試信。
@@ -229,6 +242,8 @@ Client ──HTTPS──> XAMPP Apache ──loopback──> Waitress ──> Fl
 「已交由 Outlook 處理」代表 Graph 已接受寄送要求。若結果待確認，先核對 Outlook 寄件備份，再於批次頁確認結果。
 
 登入授權的更新權杖和網頁設定的應用程式密鑰均以伺服器 `SECRET_KEY` 衍生的金鑰加密。若輪換 `SECRET_KEY`，需重新儲存應用程式密鑰並重新連結信箱。若撤銷 Microsoft 授權或校方要求再次登入，從寄件信箱管理重新連結即可。
+
+</details>
 
 ## 安全與隱私
 
@@ -326,12 +341,21 @@ python -m pytest tests -q
 
 ## 主要更新沿革
 
-以下整理 repository 中的重要開發節點；完整逐筆內容、檔案差異與 commit 作者仍以 [GitHub commit history](https://github.com/MiniDora1122/yzudorm-staff-system/commits/main/) 為準。
+[完整提交紀錄](https://github.com/MiniDora1122/yzudorm-staff-system/commits/main/)
 
 | 日期 | 版本節點 | 主要內容 |
 | --- | --- | --- |
+| 2026-12-30 | [`a4a678b`](https://github.com/MiniDora1122/yzudorm-staff-system/commit/a4a678b) | 新增離線授權、站台啟用與到期後的管理功能 |
+| 2026-12-30 | [`87018e7`](https://github.com/MiniDora1122/yzudorm-staff-system/commit/87018e7) | 管理員可調整或停用每日工時上限，保留既有排班 |
+| 2026-12-08 | [`03e8bf9`](https://github.com/MiniDora1122/yzudorm-staff-system/commit/03e8bf9) | 支援切換備份目錄，歷史備份保留原位 |
 | 2026-12-07 | [`f3c3c94`](https://github.com/MiniDora1122/yzudorm-staff-system/commit/f3c3c94) | 新增工讀生與值班／保全工作日誌、出勤補正、Outlook 日報。改善終端帳密處理、離線佇列、報表輸出、通知與隔離復原演練 |
 | 2026-12-06 | [`64a1ca1`](https://github.com/MiniDora1122/yzudorm-staff-system/commit/64a1ca1) | 加強 Git 更新期間的正式資料保護 |
+
+<details>
+<summary>展開 2026 年 8 月的更新紀錄</summary>
+
+| 日期 | 版本節點 | 主要內容 |
+| --- | --- | --- |
 | 2026-08-24 | [`49976e3`](https://github.com/MiniDora1122/yzudorm-staff-system/commit/49976e3) | 更新改為線上驗證，取消手動輸入 trusted commit |
 | 2026-08-24 | [`58a2624`](https://github.com/MiniDora1122/yzudorm-staff-system/commit/58a2624) | Session 固定攻擊防護、登入限流、安全回應標頭、時區篩選修正、通知同步分流、SQLite 寫入協調、一致性備份與文件可解密驗證、復原演練、有效日最低工資、可排班時段、出勤核對與計薪時數、月份結束檢查清單 |
 | 2026-08-23 | [`3e5b41b`](https://github.com/MiniDora1122/yzudorm-staff-system/commit/3e5b41b) | 修正自動備份；新增一次性限時打卡註冊包、裝置網路介面識別與打卡流程調整 |
@@ -352,6 +376,8 @@ python -m pytest tests -q
 | 2026-08-11 | [`032da95`](https://github.com/MiniDora1122/yzudorm-staff-system/commit/032da95) | 新增未完成／已完成通知中心、證件管理員審核與每日時數矩陣報表 |
 | 2026-08-11 | [`9afa640`](https://github.com/MiniDora1122/yzudorm-staff-system/commit/9afa640) | 建立可部署的 Flask／SQLAlchemy 基礎系統與核心排班、工作流程、文件及報表功能 |
 
+</details>
+
 ### 版本管理原則
 
 - README 記錄目前能力與重要里程碑；逐筆程式差異以 Git commit 為準。
@@ -364,6 +390,7 @@ python -m pytest tests -q
 
 | 文件 | 適用情境 |
 | --- | --- |
+| [離線授權指南](deployment/LICENSING.md) | 站台啟用、續期、到期與移機 |
 | [AGENTS.md](AGENTS.md) | 專案規則、角色權限、資料安全與開發原則 |
 | [CODEX_TASK.md](CODEX_TASK.md) | 原始分階段功能規格與驗收方向 |
 | [Launcher 首次使用](portable-windows-launcher/FIRST_USE.md) | Windows 圖形化安裝、首次管理員與基本操作 |

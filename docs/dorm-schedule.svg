@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 254" role="img" aria-labelledby="title">
+  <title id="title">宿舍工讀生系統 · 排班、出勤、值班日誌與月報</title>
+  <defs>
+    <linearGradient id="night" x2="1" y2=".35">
+      <stop stop-color="#0b1935"/><stop offset="1" stop-color="#14496a"/>
+    </linearGradient>
+    <pattern id="dots" width="20" height="20" patternUnits="userSpaceOnUse">
+      <circle cx="3" cy="3" r="1" fill="#b5ecff" opacity=".25"/>
+    </pattern>
+  </defs>
+  <rect width="1080" height="254" rx="20" fill="url(#night)"/>
+  <path fill="url(#dots)" d="M560 0h520v254H560z"/>
+  <g font-family="Microsoft JhengHei, PingFang TC, Noto Sans CJK TC, sans-serif">
+    <path d="M52 57h38" stroke="#60e6c5" stroke-width="4"/>
+    <text x="104" y="62" font-size="16" letter-spacing="3" fill="#89f5dd">DORMITORY OPERATIONS</text>
+    <text x="48" y="142" font-size="56" font-weight="700" letter-spacing="3" fill="white">宿舍工讀生系統</text>
+    <text x="53" y="196" font-size="22" letter-spacing="2" fill="#c7e2fa">排班　／　出勤　／　值班日誌　／　月報</text>
+  </g>
+  <g transform="translate(651 37)">
+    <rect width="364" height="180" rx="16" fill="#f4f9ff"/>
+    <g fill="#24537b">
+      <circle cx="25" cy="23" r="5"/><circle cx="42" cy="23" r="5" opacity=".5"/>
+      <rect x="247" y="19" width="96" height="8" rx="4" opacity=".26"/>
+    </g>
+    <path d="M0 44H364M0 89H364M0 134H364M52 44V180M104 44V180M156 44V180M208 44V180M260 44V180M312 44V180" stroke="#cbddeb"/>
+    <g fill="#3477da">
+      <rect x="9" y="53" width="86" height="27" rx="7"/><rect x="217" y="98" width="86" height="27" rx="7"/>
+    </g>
+    <g fill="#23bba2">
+      <rect x="113" y="98" width="86" height="27" rx="7"/><rect x="165" y="143" width="86" height="27" rx="7"/>
+    </g>
+    <rect x="217" y="53" width="34" height="27" rx="7" fill="#ffb648"/>
+    <circle cx="342" cy="161" r="36" fill="#75efd1" stroke="#144765" stroke-width="6"/>
+    <path d="m329 161 9 9 18-19" fill="none" stroke="#103756" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+</svg>
