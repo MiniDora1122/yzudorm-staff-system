@@ -15,6 +15,12 @@
     </div>
     <div class="col-md-7 p-4 p-lg-5 bg-white">
       <div class="mb-4">
+        {% if g.license and not g.license.active %}
+        <div class="alert alert-warning">系統授權{{ '已到期' if g.license.status == '已到期' else '目前無法使用' }}，僅限管理員登入更新授權、備份及匯出時數。
+          <span class="d-block mt-1" lang="en">The system license {{ 'has expired' if g.license.status == '已到期' else 'is unavailable' }}. Only administrators can sign in to update the license, back up data or export work hours.</span>
+        </div>
+        {% include '_license_contact.html' %}
+        {% endif %}
         <span class="eyebrow" data-en="SIGN IN">帳號登入</span>
         <h2 class="h3 fw-bold mt-2" data-en="Welcome back">歡迎回來</h2>
         <p class="text-secondary" data-en="Sign in with an administrator or student account.">請使用管理員或工讀生帳號登入。</p>

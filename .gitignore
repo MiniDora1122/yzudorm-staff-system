@@ -52,3 +52,12 @@ installation-id
 *.xlsm
 *.eml
 *.msg
+
+# Local developer tools and issued licenses
+/developer-tools/
+*.lic
+/app/license_public.txt、
+
+# Local backups and analysis artifacts
+/_backup/
+/.ua/

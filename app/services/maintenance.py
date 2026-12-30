@@ -44,6 +44,16 @@ def _try_process_lock(path: Path):
 
 def _maintenance_tick(app) -> None:
     with app.app_context():
+        from .licensing import check_license
+
+        if not check_license().active:
+            for task in (run_backup_if_due, run_restore_drill_if_due):
+                try:
+                    task()
+                except Exception:
+                    db.session.rollback()
+                    app.logger.exception("Scheduled backup maintenance failed")
+            return
         try:
             if app.config.get("DOCUMENT_CLEANUP_SCHEDULER_ENABLED"):
                 run_cleanup_if_due()

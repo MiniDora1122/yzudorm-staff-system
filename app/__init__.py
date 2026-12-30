@@ -98,6 +98,10 @@ def create_app(config_object=Config):
             return None
         return redirect(url_for("auth.login"))
 
+    from .license_routes import register_license
+
+    register_license(app)
+
     @app.before_request
     def refresh_notifications_on_page_request():
         role = {

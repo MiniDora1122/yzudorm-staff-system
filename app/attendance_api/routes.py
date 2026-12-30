@@ -1,7 +1,7 @@
 # Copyright (c) 2026 Tay Yang Long. All Rights Reserved. Designed & Developed by Tay Yang Long.
 from __future__ import annotations
 
-from flask import current_app, jsonify, request
+from flask import g, current_app, jsonify, request
 from itsdangerous import BadData, URLSafeTimedSerializer
 
 from . import bp
@@ -17,6 +17,7 @@ from ..services.attendance import (
     event_json,
     identify_account,
     identify_card,
+    parse_occurred_at,
     punch_log,
     select_punch_direction,
     submit_punch_log,
@@ -105,6 +106,11 @@ def punch():
         context, payload = device_request()
         device = context.device if context else verify_device_request(request.get_data(cache=True), path=request.path)
         method = AttendanceMethod(payload.get("method"))
+        if not g.license.active and not (
+            method == AttendanceMethod.CARD and payload.get("offline") is True
+            and g.license.accepts_card(parse_occurred_at(payload.get("occurred_at", "")))
+        ):
+            raise AttendanceError("LICENSE_REQUIRED", "系統授權已到期 / System license expired", 403)
         payload["method"] = method.value
         if method == AttendanceMethod.CARD:
             profile, card = identify_card(payload.get("card_uid", ""))

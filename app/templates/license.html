@@ -1,0 +1,105 @@
+{% extends "base.html" %}
+{% block title %}系統授權 / System license｜宿舍工讀生系統{% endblock %}
+{% block head %}
+<style>
+  .app-copyright { position: static !important; margin: 1rem auto; }
+  #installation { resize: none; overflow-wrap: anywhere; }
+  .license-panel { max-width:760px; overflow-wrap:anywhere; }
+  .license-panel [lang="en"] { display:block; font-size:.88em; margin-top:.15rem; }
+  .license-panel .btn [lang="en"] { line-height:1.2; }
+  .license-panel dialog { width:min(440px,92vw); color:inherit; }
+  .license-panel dialog::backdrop { background:rgba(9,30,56,.52); }
+  #license:focus-visible + label { outline:3px solid #86b7fe; }
+</style>
+{% endblock %}
+{% block content %}
+<div class="license-panel mx-auto py-3">
+  <h1 class="h3 mb-4">系統授權 <small class="fs-6 text-secondary" lang="en">System license</small></h1>
+  <section class="card shadow-sm mb-4 p-3 p-md-4">
+    <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+      <h2 class="h5 mb-0" data-bilingual-processed="true">{{ lic.organization if lic.organization and lic.organization != '宿舍工讀生系統' else '宿舍工讀生系統 / Dormitory Student Worker System' }}</h2>
+      <span class="badge text-wrap text-bg-{{ 'success' if lic.active else 'danger' }}">{{ lic.status_label }}</span>
+    </div>
+    {% if lic.start %}
+    <p>{{ '免綁定授權' if lic.portable else '單站授權' }} · 第 {{ lic.revision }} 版　{{ lic.start }} 至 {{ lic.end or '永久' }}
+      {% if lic.active and lic.end %}（{{ '今日到期' if not lic.days else '剩餘 %d 天'|format(lic.days) }}，臺灣時間）{% endif %}
+      <span lang="en" class="text-secondary">{{ 'Portable' if lic.portable else 'Single-site' }} license · Revision {{ lic.revision }} · {{ lic.start }} – {{ lic.end or 'Perpetual' }}
+      {% if lic.active and lic.end %}({{ 'expires today' if not lic.days else '1 day left' if lic.days == 1 else '%d days left'|format(lic.days) }}, Taiwan time){% endif %}</span>
+    </p>
+    {% endif %}
+    {% include '_license_contact.html' %}
+    <a href="{{ url_for('license_page') }}">重新驗證授權 / Recheck license</a>
+    <details class="mt-2">
+      <summary>單站授權專用識別碼 / Single-site installation ID</summary>
+      <label for="installation" class="form-label mt-2">安裝識別碼 / Installation ID</label>
+      <div class="input-group">
+        <textarea class="form-control font-monospace" id="installation" rows="2" readonly>{{ lic.installation }}</textarea>
+        <button class="btn btn-outline-primary" id="copy-installation" type="button" aria-live="polite">複製<span lang="en">Copy</span></button>
+      </div>
+      <small class="text-secondary mt-2">只有申請單站授權時才需要提供識別碼。<span lang="en">Only single-site licenses require this ID.</span></small>
+    </details>
+  </section>
+  <form method="post" enctype="multipart/form-data" class="card shadow-sm p-3 p-md-4 mb-4" id="license-upload">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <h2 class="h5">更新授權 / Update license</h2>
+    <p class="text-secondary">選擇開發者提供的 .lic 檔案。驗證失敗時會保留原授權。
+      <span lang="en">Select the developer’s .lic file. If verification fails, your current license stays in place.</span></p>
+    <div class="d-flex align-items-center gap-3 mb-3 flex-wrap">
+      <input class="visually-hidden" type="file" id="license" name="license" accept=".lic" required aria-describedby="license-name">
+      <label class="btn btn-outline-primary" for="license">選擇檔案 / Choose file</label>
+      <span id="license-name" aria-live="polite" class="text-secondary">尚未選擇檔案 / No file selected</span>
+    </div>
+    <button class="btn btn-primary align-self-start">匯入授權檔 / Import license</button>
+  </form>
+  <dialog class="rounded-3 border-0 shadow p-4" id="license-confirm" aria-labelledby="confirm-heading">
+    <h2 class="h5" id="confirm-heading">確定更新授權？<span lang="en">Update this license?</span></h2>
+    <p>新期限會立即取代現有期限。<span lang="en">The new expiry date will take effect immediately.</span></p>
+    <form method="dialog" class="d-flex flex-wrap gap-2 justify-content-end">
+      <button class="btn btn-outline-secondary" value="cancel" autofocus>取消 / Cancel</button>
+      <button class="btn btn-primary" value="import">確認匯入 / Import</button>
+    </form>
+  </dialog>
+  {% if not lic.active %}
+  <section class="card p-3 p-md-4">
+    <h2 class="h5">受限模式 / Restricted mode</h2>
+    <form class="d-flex gap-2 flex-wrap mb-3 align-items-end">
+      <div><label class="form-label" for="report-month">報表月份 / Report month</label>
+      <input class="form-control w-auto" id="report-month" type="month" name="month" required></div>
+      <button class="btn btn-outline-primary" formaction="{{ url_for('admin.monthly_hours_xlsx') }}">月時數<span lang="en">Monthly hours</span></button>
+      <button class="btn btn-outline-primary" formaction="{{ url_for('admin.daily_hours_matrix_xlsx') }}">每日時數<span lang="en">Daily hours</span></button>
+    </form>
+    <form action="{{ url_for('admin.run_backup_now') }}" method="post">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <button class="btn btn-outline-primary">建立完整備份 / Create full backup</button>
+    </form>
+  </section>
+  {% else %}<a href="{{ url_for('admin.dashboard') }}">返回儀表板 / Back to dashboard</a>{% endif %}
+</div>
+<script>
+document.getElementById('copy-installation').onclick = async function () {
+  const field = document.getElementById('installation');
+  field.select();
+  try { await navigator.clipboard.writeText(field.value); this.innerHTML = '已複製<span lang="en">Copied</span>'; }
+  catch { this.innerHTML = '請手動複製<span lang="en">Copy manually</span>'; }
+};
+const licenseInput = document.getElementById('license');
+const licenseForm = document.getElementById('license-upload');
+const licenseDialog = document.getElementById('license-confirm');
+licenseInput.onchange = () => {
+  document.getElementById('license-name').textContent = licenseInput.files[0]?.name || '尚未選擇檔案 / No file selected';
+  licenseInput.setCustomValidity('');
+};
+licenseInput.oninvalid = () => licenseInput.setCustomValidity('請選擇授權檔 / Select a license file');
+licenseForm.onsubmit = event => {
+  event.preventDefault();
+  licenseDialog.returnValue = 'cancel';
+  licenseDialog.showModal();
+};
+licenseDialog.onclose = () => {
+  if (licenseDialog.returnValue === 'import' && licenseForm.reportValidity()) {
+    licenseForm.querySelector('button').disabled = true;
+    licenseForm.submit();
+  }
+};
+</script>
+{% endblock %}

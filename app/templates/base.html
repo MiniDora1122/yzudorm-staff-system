@@ -23,6 +23,9 @@
       </button>
       <div class="collapse navbar-collapse" id="mainNav">
         <ul class="navbar-nav ms-auto align-items-xxl-center gap-xxl-2">
+          {% if g.license and not g.license.active and current_user.role.value == 'ADMIN' %}
+          <li class="nav-item"><a class="nav-link" href="{{ url_for('license_page') }}">系統授權 <span class="bilingual-english" lang="en">System license</span></a></li>
+          {% else %}
           {% if current_user.role.value == 'ADMIN' %}
           <li class="nav-item"><a class="nav-link" href="{{ url_for('admin.dashboard') }}" data-en="Dashboard">儀表板</a></li>
           <li class="nav-item"><a class="nav-link" href="{{ url_for('admin.schedule') }}" data-en="Schedule">排班</a></li>
@@ -53,6 +56,7 @@
             <button class="nav-link dropdown-toggle bg-transparent border-0" type="button" data-bs-toggle="dropdown" data-bilingual-processed="true" aria-expanded="false"><span class="nav-primary-label"><i class="bi bi-gear me-1"></i>設定 <i class="bi bi-chevron-down nav-dropdown-indicator" aria-hidden="true"></i></span><span class="bilingual-english">Settings</span></button>
             <ul class="dropdown-menu dropdown-menu-end shadow">
               {% if current_user.role.value == 'ADMIN' %}
+              <li><a class="dropdown-item" href="{{ url_for('license_page') }}"><i class="bi bi-key me-2"></i>系統授權 <small class="d-block ms-4 text-secondary" lang="en">System license</small></a></li>
               <li><a class="dropdown-item" href="{{ url_for('admin.attendance_settings') }}"><i class="bi bi-clock-history me-2"></i>打卡設定 <small class="d-block ms-4 text-secondary">Attendance settings</small></a></li>
               <li><a class="dropdown-item" href="{{ url_for('admin.scheduling_settings') }}"><i class="bi bi-calendar2-week me-2"></i>排班設定 <small class="d-block ms-4 text-secondary">Scheduling settings</small></a></li>
               <li><a class="dropdown-item" href="{{ url_for('admin.nationalities_settings') }}"><i class="bi bi-globe-asia-australia me-2"></i>國籍設定 <small class="d-block ms-4 text-secondary">Nationalities</small></a></li>
@@ -63,6 +67,7 @@
               <li><a class="dropdown-item" href="{{ url_for('auth.change_password') }}"><i class="bi bi-key me-2"></i>修改密碼 <small class="d-block ms-4 text-secondary">Change password</small></a></li>
             </ul>
           </li>
+          {% endif %}
           <li class="nav-item">
             <form method="post" action="{{ url_for('auth.logout') }}">
               <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
@@ -84,6 +89,13 @@
       </div>
       {% endfor %}
     {% endwith %}
+    {% if current_user.is_authenticated and current_user.role.value == 'ADMIN' and g.license and g.license.active and g.license.end and g.license.days <= 30 and (g.license.days <= 14 or request.endpoint == 'admin.dashboard') %}
+    <div class="alert alert-{{ 'danger' if g.license.days <= 7 else 'warning' }}" role="alert">
+      系統授權將於 {{ g.license.end }} 結束時到期（{{ '今天到期' if not g.license.days else '剩餘 %d 天'|format(g.license.days) }}）。
+      <span class="d-block" lang="en">The system license expires at the end of {{ g.license.end }} (Taiwan time). {{ 'Expires today' if not g.license.days else '1 day left' if g.license.days == 1 else '%d days left'|format(g.license.days) }}.</span>
+      <a href="{{ url_for('license_page') }}">查看授權 / View license</a>
+    </div>
+    {% endif %}
     {% block content %}{% endblock %}
   </main>
 

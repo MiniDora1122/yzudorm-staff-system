@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+{% block content %}
+<section class="card shadow-sm p-4 my-5 mx-auto text-center" style="max-width:560px">
+  <h1 class="h4">系統授權{{ '已到期' if g.license.status == '已到期' else '目前無法使用' }}
+    <span class="d-block fs-6 mt-1" lang="en">System license {{ 'expired' if g.license.status == '已到期' else 'unavailable' }}</span></h1>
+  <p>一般服務已暫停，既有資料仍保留。請聯繫管理員更新授權。
+    <span class="d-block mt-2" lang="en">Services are paused. Existing data has been kept. Contact an administrator to renew the license.</span></p>
+  {% include '_license_contact.html' %}
+  <a href="{{ url_for('license_page') }}">管理員登入與授權更新<br>Admin sign-in and license renewal</a>
+  <a class="mt-3" href="{{ url_for('index') }}">重新檢查授權 / Recheck license</a>
+</section>
+{% endblock %}

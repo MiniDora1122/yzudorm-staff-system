@@ -2,7 +2,7 @@
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urljoin, urlparse
 
-from flask import current_app, flash, redirect, render_template, request, session, url_for
+from flask import g, current_app, flash, redirect, render_template, request, session, url_for
 from flask_login import current_user, login_required, login_user, logout_user
 
 from . import bp
@@ -113,6 +113,9 @@ def login():
             db.session.commit()
             flash("帳號或密碼錯誤。", "danger")
             return render_template("auth/login.html", form=form), 401
+
+        if not g.license.active and user.role != Role.ADMIN:
+            return render_template("license_blocked.html"), 403
 
         user.last_login_at = datetime.now(timezone.utc)
         user.failed_login_count = 0

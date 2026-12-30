@@ -1519,7 +1519,10 @@ namespace DormStaffPortable
             AddAction(actionGrid, 0, 5, "啟用自啟動巡檢\r\nEnable auto-start", Color.FromArgb(24, 135, 84), delegate { ConfigureWatchdog(true); });
             AddAction(actionGrid, 1, 5, "停用自啟動巡檢\r\nDisable auto-start", Color.FromArgb(100, 107, 117), delegate { ConfigureWatchdog(false); });
             AddAction(actionGrid, 0, 6, "匯出診斷支援包\r\nDiagnostic bundle", Color.FromArgb(53, 88, 115), ExportDiagnosticBundle);
-            actionGrid.SetColumnSpan(actionButtons[actionButtons.Count - 1], 2);
+            AddAction(actionGrid, 1, 6, "系統授權\r\nLicense", Color.FromArgb(60, 89, 140), delegate {
+                try { Process.Start(new ProcessStartInfo("http://127.0.0.1:" + environment.Config.Port + "/admin/license") { UseShellExecute = true }); }
+                catch (Exception ex) { MessageBox.Show(ex.Message, "無法開啟系統授權 / Cannot open the license page"); }
+            });
             AddAction(actionGrid, 0, 7, "全新初始化：清空資料並建立第一位管理員\r\nFresh database setup", Color.FromArgb(139, 31, 38), FreshDatabaseSetup);
             actionGrid.SetColumnSpan(actionButtons[actionButtons.Count - 1], 2);
             AddAction(actionGrid, 0, 8, "打卡裝置與註冊包管理\r\nAttendance devices / registration", Color.FromArgb(14, 103, 122), OpenAttendanceManagement);

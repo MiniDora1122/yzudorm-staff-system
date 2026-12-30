@@ -1,0 +1,6 @@
+{% if g.license and g.license.contact %}
+<aside class="p-3 mb-3 rounded bg-light border text-start">
+  <strong class="d-block mb-1">授權聯絡資訊 / Licensing contact</strong>
+  <div dir="auto" translate="no" style="white-space:pre-wrap;overflow-wrap:anywhere;user-select:text">{{ g.license.contact }}</div>
+</aside>
+{% endif %}

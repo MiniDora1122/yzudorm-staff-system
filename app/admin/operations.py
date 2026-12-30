@@ -96,11 +96,15 @@ def unlock_period():
 @bp.post("/operations/backup")
 @role_required(Role.ADMIN)
 def run_backup_now():
+    from flask import g
+
     run = run_backup(actor_user_id=current_user.id)
     if run.status == "SUCCESS":
         flash("完整備份已建立，manifest 雜湊與 SQLite 完整性檢查均通過。 / Backup verified.", "success")
     else:
-        flash(f"備份失敗：{run.validation_message}", "danger")
+        flash(f"備份失敗 / Backup failed — {run.validation_message}", "danger")
+    if not g.license.active:
+        return redirect(url_for("license_page"))
     return redirect(url_for("admin.operations_page", month=request.form.get("month")))
 
 
