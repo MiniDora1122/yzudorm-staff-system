@@ -25,7 +25,7 @@ from ..models import (
 )
 from .audit import add_audit
 from .scheduling import month_bounds, schedule_serialized
-from .compliance import missing_required_document_types
+from .compliance import daily_hour_limit, missing_required_document_types
 
 
 class PeriodError(ValueError):
@@ -116,14 +116,15 @@ def period_summary(value: date) -> dict:
             Shift.status == ShiftStatus.SCHEDULED,
         )
     ).all()
-    daily_hours = defaultdict(float)
+    daily_hours = defaultdict(int)
     work_dates = defaultdict(set)
     scheduled_staff_ids = set()
     for shift in month_shifts:
-        daily_hours[(shift.staff_id, shift.shift_date)] += float(shift.shift_type.default_hours)
+        daily_hours[(shift.staff_id, shift.shift_date)] += shift.shift_type.default_hours
         work_dates[shift.staff_id].add(shift.shift_date)
         scheduled_staff_ids.add(shift.staff_id)
-    overtime_count = sum(hours > 8 for hours in daily_hours.values())
+    limit = daily_hour_limit()
+    overtime_count = sum(hours > limit for hours in daily_hours.values()) if limit is not None else 0
     consecutive_count = 0
     for dates in work_dates.values():
         run = 0

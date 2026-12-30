@@ -54,9 +54,9 @@ def create_one_off_shift(*, staff: StaffProfile, location: WorkLocation, day: da
     starts_at = datetime.combine(day, start)
     ends_at = datetime.combine(day, end)
     minutes = (ends_at - starts_at).total_seconds() / 60
-    if (not location.is_active or start.tzinfo or end.tzinfo or not 0 < minutes <= 480
+    if (not location.is_active or start.tzinfo or end.tzinfo or minutes <= 0
             or start.second or end.second or start.microsecond or end.microsecond):
-        raise AttendanceError("INVALID_ONE_OFF", "單次排班須使用有效地點、同一天起訖時間，且至多 8 小時。")
+        raise AttendanceError("INVALID_ONE_OFF", "單次排班須使用有效地點、同一天起訖時間，且精確至分鐘。")
     shift_type = ShiftType(
         code=f"ONE-{uuid4().hex}", name="單次排班", name_en="One-off shift",
         work_location=location, start_time=start, end_time=end,

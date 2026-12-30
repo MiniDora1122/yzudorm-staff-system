@@ -13,7 +13,7 @@ from ..models import (
     Shift, ShiftPublicationStatus, ShiftSeries, ShiftStatus, ShiftType,
     StaffAvailability, StaffProfile, utc_now,
 )
-from .compliance import get_scheduling_policy, is_weekly_limit_exception_day, weekly_limit_applies
+from .compliance import daily_hour_limit, get_scheduling_policy, is_weekly_limit_exception_day, weekly_limit_applies
 
 
 class SchedulingConflict(ValueError):
@@ -82,10 +82,16 @@ def validate_shift_assignment(
     ).limit(1)):
         raise SchedulingConflict("ONE_OFF_SHIFT", "單次排班只供原工讀生此次出勤使用。")
     proposed_hours = shift_hours(shift_type)
-    if proposed_hours <= 0 or proposed_hours > 8:
+    daily_limit = daily_hour_limit()
+    duration = datetime.combine(shift_date, shift_type.end_time) - datetime.combine(shift_date, shift_type.start_time)
+    if proposed_hours <= 0 or proposed_hours > 24:
+        raise SchedulingConflict("INVALID_SHIFT_HOURS", "班別時數必須大於 0 且不超過 24 小時。")
+    if daily_limit is not None and (
+        shift_type.default_hours > daily_limit or duration.total_seconds() > daily_limit * 3600
+    ):
         raise SchedulingConflict(
             "SHIFT_EXCEEDS_DAILY_LIMIT",
-            "單一排班不得超過 8 小時。 / A single shift cannot exceed 8 hours.",
+            f"單一排班不得超過 {daily_limit:g} 小時。 / A single shift cannot exceed {daily_limit:g} hours.",
         )
 
     availability = db.session.scalars(
@@ -125,15 +131,15 @@ def validate_shift_assignment(
         statement = statement.where(Shift.id.not_in(excluded))
 
     existing_shifts = list(db.session.scalars(statement))
-    staff_day_hours = proposed_hours + sum(
-        shift_hours(existing.shift_type)
+    staff_day_hours = shift_type.default_hours + sum(
+        existing.shift_type.default_hours
         for existing in existing_shifts
         if existing.staff_id == staff.id
     )
-    if staff_day_hours > 8:
+    if daily_limit is not None and staff_day_hours > daily_limit:
         raise SchedulingConflict(
             "DAILY_HOURS_LIMIT",
-            f"{staff.name} 在 {shift_date} 的排班合計將超過 8 小時。 / Daily scheduled hours would exceed 8.",
+            f"{staff.name} 在 {shift_date} 的排班合計將超過 {daily_limit:g} 小時。 / Daily scheduled hours would exceed {daily_limit:g}.",
         )
 
     range_start = shift_date - timedelta(days=5)

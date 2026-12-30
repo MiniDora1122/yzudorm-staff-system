@@ -47,7 +47,7 @@ from ..models import (
 )
 from ..services.payroll import calculate_staff_cost, get_payroll_setting, minimum_wage_on, money, payable_hours_expression
 from ..services.notifications import notification_page_for_user, notifications_for_user
-from ..services.compliance import active_countries, canonical_country_name, get_scheduling_policy
+from ..services.compliance import active_countries, canonical_country_name, daily_hour_limit, get_scheduling_policy
 from ..services.accounts import (
     AccountError,
     create_admin_account,
@@ -385,6 +385,40 @@ def scheduling_settings():
         countries=countries,
         weekdays=weekdays,
     )
+
+
+@bp.post("/settings/scheduling/daily")
+@role_required(Role.ADMIN)
+@schedule_serialized
+def update_daily_limit():
+    try:
+        limit = Decimal(request.form.get("daily_hour_limit", ""))
+        valid = limit.is_finite() and Decimal("0.5") <= limit <= 24 and limit % Decimal("0.5") == 0
+    except InvalidOperation:
+        valid = False
+    if not valid:
+        flash("每日上限須為 0.5 至 24 小時，並以半小時為單位。 / Invalid daily limit.", "danger")
+        return redirect(url_for("admin.scheduling_settings"))
+
+    policy = get_scheduling_policy()
+    before = None
+    if policy is None:
+        policy = SchedulingPolicy(id=1)
+        db.session.add(policy)
+    else:
+        before = {"enabled": policy.daily_limit_enabled, "daily_hour_limit": str(policy.daily_hour_limit)}
+    enabled = request.form.get("daily_limit_enabled") == "yes"
+    policy.daily_limit_enabled = enabled
+    policy.daily_hour_limit = limit
+    policy.updated_by = current_user.id
+    add_audit(
+        current_user.id, "DAILY_LIMIT_UPDATED", "SchedulingPolicy", 1,
+        f"每日限制={'啟用' if enabled else '停用'}，上限 {limit} 小時",
+        changes={"before": before, "after": {"enabled": enabled, "daily_hour_limit": str(limit)}},
+    )
+    db.session.commit()
+    flash("每日時數限制已更新，既有排班未變更。 / Daily limit updated.", "success")
+    return redirect(url_for("admin.scheduling_settings"))
 
 
 @bp.post("/settings/scheduling")
@@ -1676,6 +1710,18 @@ def delete_location_api(location_id: int):
     return jsonify({"archived": True, "disabledShiftTypes": disabled_types})
 
 
+def _shift_hours_error(start_time: time, end_time: time, default_hours: Decimal) -> str | None:
+    if start_time.tzinfo or end_time.tzinfo:
+        return "請使用本地時間。 / Use local time."
+    limit = daily_hour_limit()
+    actual_hours = Decimal(str((datetime.combine(date.min, end_time) - datetime.combine(date.min, start_time)).total_seconds() / 3600))
+    if start_time >= end_time or not default_hours.is_finite() or not 0 < default_hours <= 24:
+        return "請確認班別起訖時間及時數。 / Invalid shift hours."
+    if limit is not None and max(default_hours, actual_hours) > limit:
+        return f"班別與實際排班時間皆不得超過 {limit:g} 小時。 / Shift hours cannot exceed {limit:g} hours."
+    return None
+
+
 @bp.post("/api/shift-types")
 @role_required(Role.ADMIN)
 def create_shift_type_api():
@@ -1696,9 +1742,9 @@ def create_shift_type_api():
         return api_error("請輸入 1–100 字的班別名稱。")
     if not name_en or len(name_en) > 100:
         return api_error("請輸入 1–100 字的班別英文名稱。")
-    actual_hours = Decimal(str((datetime.combine(date.min, end_time) - datetime.combine(date.min, start_time)).total_seconds() / 3600))
-    if start_time >= end_time or default_hours <= 0 or default_hours > Decimal("8") or actual_hours > Decimal("8"):
-        return api_error("班別與實際排班時間皆不得超過 8 小時。 / Shift hours cannot exceed 8 hours.")
+    error = _shift_hours_error(start_time, end_time, default_hours)
+    if error:
+        return api_error(error)
     location = db.session.get(WorkLocation, location_id)
     if location is None or not location.is_active:
         return api_error("指定地點不存在或已停用。")
@@ -1768,9 +1814,9 @@ def update_shift_type_api(shift_type_id: int):
         return api_error("請輸入 1–100 字的班別名稱。")
     if not name_en or len(name_en) > 100:
         return api_error("請輸入 1–100 字的班別英文名稱。")
-    actual_hours = Decimal(str((datetime.combine(date.min, end_value) - datetime.combine(date.min, start_value)).total_seconds() / 3600))
-    if start_value >= end_value or default_hours <= 0 or default_hours > Decimal("8") or actual_hours > Decimal("8"):
-        return api_error("班別與實際排班時間皆不得超過 8 小時。 / Shift hours cannot exceed 8 hours.")
+    error = _shift_hours_error(start_value, end_value, default_hours)
+    if error:
+        return api_error(error)
     location = db.session.get(WorkLocation, location_id)
     if location is None or not location.is_active:
         return api_error("指定地點不存在或已停用。")

@@ -3,9 +3,10 @@ import hashlib
 import json
 import sqlite3
 import zipfile
-from datetime import date
+from datetime import date, timedelta
 
 from app.extensions import db
+from app.time_utils import local_today
 from app.models import (
     RequirementStatus,
     Shift,
@@ -106,10 +107,12 @@ def test_group_targeted_vacancy_application_becomes_published_shift(client, app)
     with app.app_context():
         group_id = db.session.scalar(db.select(StaffGroup.id).where(StaffGroup.name == "晚班組"))
 
+    with app.app_context():
+        vacancy_day = local_today() + timedelta(days=7)
     response = client.post(
         "/admin/workforce/requirements",
         data={
-            "shift_date": "2026-12-08",
+            "shift_date": vacancy_day.isoformat(),
             "shift_type_id": str(shift_type_id),
             "required_count": "1",
             "group_ids": str(group_id),
@@ -143,7 +146,7 @@ def test_group_targeted_vacancy_application_becomes_published_shift(client, app)
         requirement = db.session.get(StaffingRequirement, requirement_id)
         shift = db.session.scalar(
             db.select(Shift).where(
-                Shift.shift_date == date(2026, 12, 8), Shift.staff_id == staff_id
+                Shift.shift_date == vacancy_day, Shift.staff_id == staff_id
             )
         )
         assert application.status == VacancyApplicationStatus.APPROVED

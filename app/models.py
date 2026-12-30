@@ -257,6 +257,8 @@ class SchedulingPolicy(db.Model):
     )
 
     id: Mapped[int] = mapped_column(primary_key=True, default=1)
+    daily_limit_enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    daily_hour_limit: Mapped[Decimal] = mapped_column(Numeric(4, 2), default=Decimal("8"), nullable=False)
     foreign_weekly_limit_enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     weekly_hour_limit: Mapped[Decimal] = mapped_column(Numeric(5, 2), default=Decimal("20"), nullable=False)
     # Python weekday convention: Monday=0, Sunday=6.

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import date
+from decimal import Decimal
 
 from ..extensions import db
 from ..models import (
@@ -70,6 +71,13 @@ def missing_required_document_types(profile: StaffProfile) -> set[DocumentType]:
 
 def get_scheduling_policy() -> SchedulingPolicy | None:
     return db.session.get(SchedulingPolicy, 1)
+
+
+def daily_hour_limit() -> Decimal | None:
+    policy = get_scheduling_policy()
+    if policy is None:
+        return Decimal("8")
+    return policy.daily_hour_limit if policy.daily_limit_enabled else None
 
 
 def is_weekly_limit_exception_day(value: date) -> bool:
